@@ -1,0 +1,448 @@
+using System.Collections.ObjectModel;
+using System.Text;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using UpscaleForge.Core;
+using UpscaleForge.Core.Engines;
+using UpscaleForge.Core.Media;
+using UpscaleForge.Core.Pipeline;
+using UpscaleForge.Core.Tools;
+
+namespace UpscaleForge.App.ViewModels;
+
+public sealed record NoiseOption(int Value, string Label) { public override string ToString() => Label; }
+public sealed record CodecOption(VideoCodec Codec, string Label) { public override string ToString() => Label; }
+public sealed record GpuOption(string Value, string Label) { public override string ToString() => Label; }
+
+/// <summary>
+/// The main tab, laid out like Waifu2x-Extension-GUI: file queue, engine and model settings, output settings,
+/// progress and log.
+/// </summary>
+public partial class UpscaleViewModel : ObservableObject
+{
+    readonly MainViewModel _main;
+    readonly EngineSettings _engine;
+    readonly OutputSettings _output;
+    readonly StringBuilder _log = new();
+    readonly string _logFile;
+    CancellationTokenSource? _cts;
+    bool _stopAfterCurrent;
+    bool _syncing;
+
+    public UpscaleViewModel(MainViewModel main)
+    {
+        _main = main;
+        _engine = main.Settings.Engine;
+        _output = main.Settings.Output;
+        EngineCatalog.Normalize(_engine);
+        _logFile = Path.Combine(AppPaths.Logs, $"session-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+
+        _selectedEngine = EngineCatalog.Get(_engine.Engine);
+        _tileSize = _engine.TileSize;
+        _tta = _engine.Tta;
+        _selectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
+        _selectedImageFormat = _output.ImageFormat;
+        _selectedContainer = _output.Container;
+        _chunkFrames = _output.ChunkFrames;
+        _sendToVidz = _output.SendToVidz;
+        _outputDirectory = main.Settings.DefaultOutputDirectory;
+        RebuildEngineOptions();
+        Items.CollectionChanged += (_, _) => RefreshCounts();
+    }
+
+    // ------------------------------------------------------------------ file queue
+
+    public ObservableCollection<QueueItemViewModel> Items { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelection))]
+    [NotifyCanExecuteChangedFor(nameof(SendSelectedToVidzCommand))]
+    private QueueItemViewModel? _selectedItem;
+
+    public bool HasSelection => SelectedItem is not null;
+
+    [ObservableProperty] private string _queueSummary = "Drop images, videos or folders here.";
+
+    void RefreshCounts()
+    {
+        int images = Items.Count(i => i.Kind == MediaKind.Image), videos = Items.Count - images;
+        int done = Items.Count(i => i.State == ItemState.Done);
+        QueueSummary = Items.Count == 0 ? "Drop images, videos or folders here."
+            : $"{Items.Count} file(s): {images} image(s), {videos} video(s); {done} done";
+    }
+
+    /// <summary>Adds files, and every supported file inside folders (recursively). Duplicates are skipped.</summary>
+    public void AddPaths(IEnumerable<string> paths)
+    {
+        int added = 0;
+        foreach (var p in paths)
+        {
+            IEnumerable<string> files = Directory.Exists(p)
+                ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories).Where(MediaProbe.IsSupported).OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                : File.Exists(p) && MediaProbe.IsSupported(p) ? [p] : [];
+            foreach (var f in files)
+            {
+                if (Items.Any(i => string.Equals(i.Path, f, StringComparison.Ordinal))) continue;
+                var item = new QueueItemViewModel(f);
+                Items.Add(item);
+                _ = ProbeAsync(item);
+                added++;
+            }
+        }
+        if (added > 0) _main.Status = $"Added {added} file(s).";
+        else _main.Status = "No supported image or video files found.";
+    }
+
+    static async Task ProbeAsync(QueueItemViewModel item)
+    {
+        if (ToolManager.FFprobePath() is null) { item.Info = "install FFmpeg to read"; return; }
+        try
+        {
+            var info = await Task.Run(() => MediaProbe.ProbeAsync(item.Path));
+            item.Info = item.IsVideo ? info.Summary : $"{info.Width}x{info.Height}";
+        }
+        catch { item.Info = "unreadable"; }
+    }
+
+    [RelayCommand]
+    private async Task AddFiles()
+    {
+        if (MainViewModel.Ui is null) return;
+        AddPaths(await MainViewModel.Ui.PickOpenFilesAsync("Add images or videos"));
+    }
+
+    [RelayCommand]
+    private async Task AddFolder()
+    {
+        if (MainViewModel.Ui?.PickFolderAsync("Add every image and video in a folder") is { } t && await t is { } dir)
+            AddPaths([dir]);
+    }
+
+    [RelayCommand]
+    private void RemoveSelected()
+    {
+        if (SelectedItem is { IsRunning: false } item) Items.Remove(item);
+    }
+
+    [RelayCommand]
+    private void ClearFinished()
+    {
+        foreach (var i in Items.Where(i => i.State == ItemState.Done).ToList()) Items.Remove(i);
+    }
+
+    [RelayCommand]
+    private void ClearAll()
+    {
+        foreach (var i in Items.Where(i => !i.IsRunning).ToList()) Items.Remove(i);
+    }
+
+    [RelayCommand]
+    private void OpenOutput()
+    {
+        if (SelectedItem is { HasOutput: true } item) MainViewModel.Ui?.RevealInFinder(item.OutputPath);
+    }
+
+    // ------------------------------------------------------------------ engine panel
+
+    public IReadOnlyList<EngineInfo> Engines => EngineCatalog.All;
+    public ObservableCollection<EngineModel> Models { get; } = [];
+    public ObservableCollection<int> Scales { get; } = [];
+    public ObservableCollection<NoiseOption> NoiseOptions { get; } = [];
+    public ObservableCollection<GpuOption> GpuOptions { get; } = [];
+
+    [ObservableProperty] private EngineInfo _selectedEngine;
+    [ObservableProperty] private EngineModel? _selectedModel;
+    [ObservableProperty] private int _selectedScale;
+    [ObservableProperty] private NoiseOption? _selectedNoise;
+    [ObservableProperty] private GpuOption? _selectedGpu;
+    [ObservableProperty] private int _tileSize;
+    [ObservableProperty] private bool _tta;
+    [ObservableProperty] private bool _hasNoise;
+    [ObservableProperty] private string _engineWarning = "";
+
+    public string EngineDescription => SelectedEngine.Description;
+
+    partial void OnSelectedEngineChanged(EngineInfo value)
+    {
+        if (_syncing) return;
+        _engine.Engine = value.Kind;
+        _engine.Model = "";
+        RebuildEngineOptions();
+        OnPropertyChanged(nameof(EngineDescription));
+    }
+
+    partial void OnSelectedModelChanged(EngineModel? value)
+    {
+        if (_syncing || value is null) return;
+        _engine.Model = value.Id;
+        RebuildEngineOptions();
+    }
+
+    partial void OnSelectedScaleChanged(int value)
+    {
+        if (_syncing || value <= 0) return;
+        _engine.Scale = value;
+        RebuildEngineOptions();
+    }
+
+    partial void OnSelectedNoiseChanged(NoiseOption? value)
+    {
+        if (_syncing || value is null) return;
+        _engine.Noise = value.Value;
+    }
+
+    partial void OnSelectedGpuChanged(GpuOption? value)
+    {
+        if (_syncing || value is null) return;
+        _engine.Gpu = value.Value;
+    }
+
+    partial void OnTileSizeChanged(int value) => _engine.TileSize = Math.Max(0, value);
+    partial void OnTtaChanged(bool value) => _engine.Tta = value;
+
+    /// <summary>Refills model / scale / denoise / GPU lists so only combinations the engine has model files for are offered.</summary>
+    void RebuildEngineOptions()
+    {
+        _syncing = true;
+        try
+        {
+            EngineCatalog.Normalize(_engine);
+            var info = EngineCatalog.Get(_engine.Engine);
+            SelectedEngine = info;
+
+            Replace(Models, info.Models);
+            var model = info.Model(_engine.Model)!;
+            SelectedModel = model;
+
+            Replace(Scales, model.Scales);
+            SelectedScale = _engine.Scale;
+
+            Replace(NoiseOptions, model.NoiseFor(_engine.Scale).Select(n => new NoiseOption(n, EngineCatalog.NoiseLabel(info.Kind, n))));
+            HasNoise = NoiseOptions.Count > 0;
+            SelectedNoise = NoiseOptions.FirstOrDefault(n => n.Value == _engine.Noise);
+
+            var gpus = new List<GpuOption> { new("auto", "Auto (Apple GPU via Metal)") };
+            if (info.SupportsCpu) gpus.Add(new("cpu", "CPU (slow)"));
+            Replace(GpuOptions, gpus);
+            SelectedGpu = GpuOptions.FirstOrDefault(g => g.Value == _engine.Gpu) ?? GpuOptions[0];
+
+            RefreshEngineWarning();
+        }
+        finally { _syncing = false; }
+    }
+
+    public void RefreshEngineWarning()
+    {
+        var info = EngineCatalog.Get(_engine.Engine);
+        EngineWarning = ToolManager.PathOf(info.ToolId) is null
+            ? $"{info.Name} is not installed yet. Open the Tools tab and click Install."
+            : EngineCatalog.MissingModelFile(_engine) is { } m ? "Model file missing: " + Path.GetFileName(m) : "";
+    }
+
+    static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
+    {
+        var list = items.ToList();
+        if (target.SequenceEqual(list)) return;
+        target.Clear();
+        foreach (var i in list) target.Add(i);
+    }
+
+    // ------------------------------------------------------------------ output panel
+
+    public IReadOnlyList<CodecOption> Codecs { get; } =
+        Enum.GetValues<VideoCodec>().Select(c => new CodecOption(c, VideoCodecs.Label(c))).ToList();
+    public IReadOnlyList<ImageFormat> ImageFormats { get; } = Enum.GetValues<ImageFormat>();
+    public IReadOnlyList<VideoContainer> Containers { get; } = Enum.GetValues<VideoContainer>();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ContainerEnabled), nameof(ContainerNote))]
+    private CodecOption _selectedCodec;
+
+    [ObservableProperty] private ImageFormat _selectedImageFormat;
+    [ObservableProperty] private VideoContainer _selectedContainer;
+    [ObservableProperty] private int _chunkFrames;
+    [ObservableProperty] private bool _sendToVidz;
+    [ObservableProperty] private string _outputDirectory;
+
+    public bool ContainerEnabled => SelectedCodec.Codec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444;
+    public string ContainerNote => ContainerEnabled
+        ? "MKV keeps every subtitle and font attachment; MOV keeps text subtitles only."
+        : "FFV1 and lossless HEVC are written to MKV.";
+    public bool VidzInstalled => VidzBridge.IsInstalled;
+    public string VidzNote => VidzBridge.IsInstalled ? "Opens each finished video in Vidz for the x265 / AV1 encode."
+        : "Vidz.app was not found in /Applications.";
+
+    partial void OnSelectedCodecChanged(CodecOption value) => _output.VideoCodec = value.Codec;
+    partial void OnSelectedImageFormatChanged(ImageFormat value) => _output.ImageFormat = value;
+    partial void OnSelectedContainerChanged(VideoContainer value) => _output.Container = value;
+    partial void OnChunkFramesChanged(int value) => _output.ChunkFrames = Math.Max(0, value);
+    partial void OnSendToVidzChanged(bool value) => _output.SendToVidz = value;
+    partial void OnOutputDirectoryChanged(string value) => _main.Settings.DefaultOutputDirectory = value?.Trim() ?? "";
+
+    [RelayCommand]
+    private async Task BrowseOutput()
+    {
+        if (MainViewModel.Ui?.PickFolderAsync("Output folder") is { } t && await t is { } dir) OutputDirectory = dir;
+    }
+
+    // ------------------------------------------------------------------ progress, log, run
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(StopAfterCurrentCommand))]
+    private bool _isRunning;
+
+    [ObservableProperty] private string _currentFile = "Idle";
+    [ObservableProperty] private string _stageText = "";
+    [ObservableProperty] private double _fileProgress;
+    [ObservableProperty] private double _overallProgress;
+    [ObservableProperty] private string _logText = "";
+
+    public void AppendLog(string line)
+    {
+        var text = $"[{DateTime.Now:HH:mm:ss}] {line}\n";
+        try { File.AppendAllText(_logFile, text); } catch { }
+        Dispatcher.UIThread.Post(() =>
+        {
+            _log.Append(text);
+            if (_log.Length > 400_000) _log.Remove(0, _log.Length - 300_000);
+            LogText = _log.ToString();
+        });
+    }
+
+    [RelayCommand]
+    private void ClearLog()
+    {
+        _log.Clear();
+        LogText = "";
+    }
+
+    [RelayCommand]
+    private void OpenLogFolder() => MainViewModel.Ui?.OpenPath(AppPaths.Logs);
+
+    bool CanStart() => !IsRunning;
+    bool CanStop() => IsRunning;
+
+    [RelayCommand(CanExecute = nameof(CanStart))]
+    private async Task Start()
+    {
+        if (!Items.Any(i => i.IsPending)) { _main.Status = "Nothing to do: add files first."; return; }
+        RefreshEngineWarning();
+        if (EngineWarning.Length > 0) { _main.Status = EngineWarning; return; }
+        if (ToolManager.PathOf(ToolCatalog.FFmpeg) is null) { _main.Status = "FFmpeg is not installed. Open the Tools tab."; return; }
+
+        IsRunning = true;
+        _stopAfterCurrent = false;
+        _main.Settings.Save();
+        var batch = Items.Where(i => i.IsPending).ToList();
+        int index = 0;
+        try
+        {
+            foreach (var item in batch)
+            {
+                if (_stopAfterCurrent || !Items.Contains(item) || !item.IsPending) continue;
+                index++;
+                OverallProgress = (index - 1) * 100.0 / batch.Count;
+                await RunItemAsync(item, index, batch.Count);
+                if (_cts?.IsCancellationRequested == true) break;
+            }
+        }
+        finally
+        {
+            IsRunning = false;
+            _cts?.Dispose();
+            _cts = null;
+            CurrentFile = "Idle";
+            StageText = "";
+            OverallProgress = Items.Count == 0 ? 0 : Items.Count(i => i.State == ItemState.Done) * 100.0 / Items.Count;
+            RefreshCounts();
+            int failed = batch.Count(i => i.State == ItemState.Failed);
+            _main.Status = failed > 0 ? $"Finished with {failed} failure(s). See the log." : "Queue finished.";
+        }
+    }
+
+    async Task RunItemAsync(QueueItemViewModel item, int index, int count)
+    {
+        _cts = new CancellationTokenSource();
+        item.State = ItemState.Running;
+        item.Progress = 0;
+        SelectedItem = item;
+        CurrentFile = $"[{index}/{count}] {item.Name}";
+        _main.Status = "Upscaling " + item.Name;
+        var progress = new Progress<JobProgress>(p =>
+        {
+            item.Progress = p.Fraction * 100;
+            item.Stage = p.Stage;
+            FileProgress = p.Fraction * 100;
+            StageText = p.Stage;
+            OverallProgress = (index - 1 + p.Fraction) * 100.0 / count;
+        });
+        var ctx = new UpscaleContext
+        {
+            Engine = Json.Clone(_engine),
+            Output = Json.Clone(_output),
+            TempRoot = _main.Settings.ResolveTemp(),
+            OutputDirectory = _main.Settings.DefaultOutputDirectory,
+            Log = AppendLog,
+            Progress = progress,
+        };
+        AppendLog($"---- {item.Name}");
+        try
+        {
+            var token = _cts.Token;
+            item.OutputPath = await Task.Run(() => Upscaler.RunAsync(item.Path, ctx, token));
+            item.State = ItemState.Done;
+            item.Progress = 100;
+            item.Stage = Path.GetFileName(item.OutputPath);
+            SendSelectedToVidzCommand.NotifyCanExecuteChanged();
+            if (ctx.Output.SendToVidz && item.IsVideo)
+            {
+                var err = await VidzBridge.SendAsync(item.OutputPath);
+                AppendLog(err is null ? "Sent to Vidz." : "Send to Vidz failed: " + err);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            item.State = ItemState.Stopped;
+            item.Stage = item.IsVideo ? "Stopped; Start resumes from the last finished chunk" : "Stopped";
+            AppendLog("Stopped by user.");
+        }
+        catch (Exception ex)
+        {
+            item.State = ItemState.Failed;
+            item.Stage = ex.Message;
+            AppendLog("FAILED: " + ex.Message);
+        }
+        RefreshCounts();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private void Stop()
+    {
+        _stopAfterCurrent = true;
+        _cts?.Cancel();
+        _main.Status = "Stopping...";
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private void StopAfterCurrent()
+    {
+        _stopAfterCurrent = true;
+        _main.Status = "The queue stops after the current file.";
+    }
+
+    bool CanSendSelected() => SelectedItem is { HasOutput: true, IsVideo: true };
+
+    [RelayCommand(CanExecute = nameof(CanSendSelected))]
+    private async Task SendSelectedToVidz()
+    {
+        if (SelectedItem is not { HasOutput: true } item) return;
+        var err = await VidzBridge.SendAsync(item.OutputPath);
+        _main.Status = err is null ? $"Opened {Path.GetFileName(item.OutputPath)} in Vidz." : "Send to Vidz failed: " + err;
+    }
+
+    public void OnShutdown()
+    {
+        _cts?.Cancel();
+    }
+}

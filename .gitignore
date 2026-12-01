@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+.vs/
+publish/
+testmedia/out/
+testmedia/clips/
+.DS_Store

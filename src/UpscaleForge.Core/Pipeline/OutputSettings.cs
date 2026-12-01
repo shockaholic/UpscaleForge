@@ -1,0 +1,83 @@
+using UpscaleForge.Core.Media;
+
+namespace UpscaleForge.Core.Pipeline;
+
+public enum VideoCodec { ProRes422HQ, ProRes4444, FFV1, HevcLossless }
+public enum VideoContainer { Mkv, Mov }
+public enum ImageFormat { Png, Webp, Jpg }
+
+public sealed class OutputSettings
+{
+    public ImageFormat ImageFormat { get; set; } = ImageFormat.Png;
+    public VideoCodec VideoCodec { get; set; } = VideoCodec.ProRes422HQ;
+    public VideoContainer Container { get; set; } = VideoContainer.Mkv;
+    /// <summary>Frames per chunk for the ncnn engines; 0 = automatic (about 2 GB of frames on disk per stage).</summary>
+    public int ChunkFrames { get; set; }
+    /// <summary>Open finished videos in Vidz for the x265 / AV1 encode.</summary>
+    public bool SendToVidz { get; set; }
+
+    /// <summary>FFV1 and lossless HEVC are stored in MKV; MOV is only offered for ProRes.</summary>
+    public VideoContainer EffectiveContainer => VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? Container : VideoContainer.Mkv;
+
+    public string VideoExtension => EffectiveContainer == VideoContainer.Mov ? ".mov" : ".mkv";
+
+    public string ImageExtension => ImageFormat switch { ImageFormat.Webp => ".webp", ImageFormat.Jpg => ".jpg", _ => ".png" };
+
+    /// <summary>The -f value of the ncnn engines.</summary>
+    public string EngineImageFormat => ImageFormat switch { ImageFormat.Webp => "webp", ImageFormat.Jpg => "jpg", _ => "png" };
+}
+
+public static class VideoCodecs
+{
+    public static string Label(VideoCodec c) => c switch
+    {
+        VideoCodec.ProRes422HQ => "ProRes 422 HQ (10-bit)",
+        VideoCodec.ProRes4444 => "ProRes 4444 (10-bit)",
+        VideoCodec.FFV1 => "FFV1 (lossless RGB)",
+        VideoCodec.HevcLossless => "HEVC lossless (x265, RGB)",
+        _ => c.ToString(),
+    };
+
+    /// <summary>True when the codec stores the engine's RGB frames as they are (no conversion to YUV).</summary>
+    public static bool IsRgb(VideoCodec c) => c is VideoCodec.FFV1 or VideoCodec.HevcLossless;
+
+    /// <summary>YUV matrix of the source as an FFmpeg scale-filter name. Untagged video: HD and up is BT.709, SD is BT.601.</summary>
+    public static string SourceMatrix(MediaInfo m) => m.ColorSpace switch
+    {
+        "bt709" => "bt709",
+        "smpte170m" or "bt470bg" => "bt601",
+        "bt2020nc" or "bt2020c" => "bt2020",
+        _ => m.Height >= 720 || m.Width >= 1280 ? "bt709" : "bt601",
+    };
+
+    /// <summary>Matrix for the upscaled output: BT.2020 sources stay BT.2020, everything else becomes HD (BT.709).</summary>
+    public static string OutputMatrix(MediaInfo m) => SourceMatrix(m) == "bt2020" ? "bt2020" : "bt709";
+
+    /// <summary>
+    /// Video filter + encoder options for one segment, reading the engine's RGB PNG frames.
+    /// </summary>
+    public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src)
+    {
+        var matrix = OutputMatrix(src);
+        var tag = matrix == "bt2020" ? "bt2020nc" : "bt709";
+        var prim = matrix == "bt2020" ? "bt2020" : "bt709";
+        var sar = src.SampleAspect.Replace(':', '/');
+        var args = new List<string>();
+        if (IsRgb(codec))
+        {
+            args.AddRange(["-vf", $"setsar={sar},format=gbrp"]);
+            args.AddRange(codec == VideoCodec.FFV1
+                ? ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"]
+                : ["-c:v", "libx265", "-preset", "medium", "-x265-params", "lossless=1:log-level=error"]);
+            args.AddRange(["-color_primaries", prim, "-color_trc", "bt709", "-colorspace", "rgb"]);
+        }
+        else
+        {
+            bool hq = codec == VideoCodec.ProRes422HQ;
+            args.AddRange(["-vf", $"scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,setsar={sar},format={(hq ? "yuv422p10le" : "yuv444p10le")}"]);
+            args.AddRange(["-c:v", "prores_ks", "-profile:v", hq ? "3" : "4", "-vendor", "apl0"]);
+            args.AddRange(["-color_primaries", prim, "-color_trc", "bt709", "-colorspace", tag, "-color_range", "tv"]);
+        }
+        return args;
+    }
+}

@@ -1,0 +1,269 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:UpscaleForge.App.ViewModels"
+        x:Class="UpscaleForge.App.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="UpscaleForge"
+        Icon="avares://UpscaleForge/Assets/icon.png"
+        Width="1440" Height="940" MinWidth="1080" MinHeight="680"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBackground}"
+        DragDrop.AllowDrop="True">
+
+  <DockPanel>
+    <!-- status bar -->
+    <Border DockPanel.Dock="Bottom" Background="{DynamicResource CommandBackground}" Padding="14,6"
+            BorderBrush="{DynamicResource CardBorder}" BorderThickness="0,1,0,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" Text="{Binding HardwareSummary}" Classes="dim" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <TabControl Classes="nav" SelectedIndex="{Binding SelectedTab}" Padding="0" Margin="10,4,10,0">
+
+      <!-- ================================================================ UPSCALE -->
+      <TabItem Header="Upscale">
+        <Grid DataContext="{Binding Upscale}" x:DataType="vm:UpscaleViewModel" RowDefinitions="*,Auto,200">
+
+          <Grid ColumnDefinitions="*,440">
+            <!-- file queue -->
+            <Border Classes="card" Margin="0,0,10,10">
+              <DockPanel>
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                  <TextBlock Text="FILES" Classes="h" Margin="0" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                    <Button Classes="accent" Content="Add files…" Command="{Binding AddFilesCommand}" />
+                    <Button Content="Add folder…" Command="{Binding AddFolderCommand}" />
+                    <Button Content="Remove" Command="{Binding RemoveSelectedCommand}" IsEnabled="{Binding HasSelection}" />
+                    <Button Content="Clear finished" Command="{Binding ClearFinishedCommand}" />
+                    <Button Content="Clear all" Command="{Binding ClearAllCommand}" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding QueueSummary}" Classes="dim" Margin="2,8,0,0" />
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="3*,70,2*,150,140" Margin="8,0,8,4" Opacity="0.6">
+                  <TextBlock Text="File" FontSize="12" />
+                  <TextBlock Grid.Column="1" Text="Type" FontSize="12" />
+                  <TextBlock Grid.Column="2" Text="Info" FontSize="12" />
+                  <TextBlock Grid.Column="3" Text="Status" FontSize="12" />
+                  <TextBlock Grid.Column="4" Text="Progress" FontSize="12" />
+                </Grid>
+                <ListBox Classes="queue" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
+                         Background="Transparent">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:QueueItemViewModel">
+                      <Grid ColumnDefinitions="3*,70,2*,150,140" ToolTip.Tip="{Binding Stage}">
+                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBlock Grid.Column="1" Text="{Binding KindLabel}" Classes="dim" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="{Binding Info}" Classes="dim" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBlock Grid.Column="3" Text="{Binding StateLabel}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <ProgressBar Grid.Column="4" Value="{Binding Progress}" Maximum="100" Height="6" MinWidth="0" VerticalAlignment="Center" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </Border>
+
+            <!-- engine + output settings -->
+            <ScrollViewer Grid.Column="1" Margin="0,0,0,10">
+              <StackPanel>
+                <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="ENGINE" Classes="h" />
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Engine" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Engines}" SelectedItem="{Binding SelectedEngine}" />
+                    </Grid>
+                    <TextBlock Text="{Binding EngineDescription}" Classes="dim" />
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Model" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Scale" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Scales}" SelectedItem="{Binding SelectedScale}">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="x:Int32">
+                            <TextBlock Text="{Binding StringFormat='{}{0}x'}" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
+                      <TextBlock Text="Denoise" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Device" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding GpuOptions}" SelectedItem="{Binding SelectedGpu}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,100,*">
+                      <TextBlock Text="Tile size" Classes="label" />
+                      <NumericUpDown Grid.Column="1" Value="{Binding TileSize}" Minimum="0" Maximum="2048" Increment="32" FormatString="0" />
+                      <TextBlock Grid.Column="2" Text="0 = automatic" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    </Grid>
+                    <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" />
+                    <TextBlock Text="{Binding EngineWarning}" Foreground="OrangeRed" TextWrapping="Wrap"
+                               IsVisible="{Binding EngineWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="OUTPUT" Classes="h" />
+                    <Grid ColumnDefinitions="110,*,Auto">
+                      <TextBlock Text="Folder" Classes="label" />
+                      <TextBox Grid.Column="1" Text="{Binding OutputDirectory}" Watermark="(next to the source)" />
+                      <Button Grid.Column="2" Content="…" Command="{Binding BrowseOutputCommand}" Margin="6,0,0,0" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Images" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding ImageFormats}" SelectedItem="{Binding SelectedImageFormat}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Video codec" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Codecs}" SelectedItem="{Binding SelectedCodec}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Container" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Containers}" SelectedItem="{Binding SelectedContainer}"
+                                IsEnabled="{Binding ContainerEnabled}" />
+                    </Grid>
+                    <TextBlock Text="{Binding ContainerNote}" Classes="dim" />
+                    <TextBlock Text="Audio, subtitles, chapters and metadata are copied from the source." Classes="dim" />
+                    <Grid ColumnDefinitions="110,100,*">
+                      <TextBlock Text="Chunk frames" Classes="label" />
+                      <NumericUpDown Grid.Column="1" Value="{Binding ChunkFrames}" Minimum="0" Maximum="5000" Increment="50" FormatString="0" />
+                      <TextBlock Grid.Column="2" Text="0 = automatic (≈2 GB of frames)" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    </Grid>
+                    <CheckBox Content="Send finished videos to Vidz" IsChecked="{Binding SendToVidz}" IsEnabled="{Binding VidzInstalled}" />
+                    <TextBlock Text="{Binding VidzNote}" Classes="dim" />
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </Grid>
+
+          <!-- progress -->
+          <Border Grid.Row="1" Classes="card">
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto">
+              <TextBlock Text="{Binding CurrentFile}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
+              <StackPanel Grid.Column="1" Grid.RowSpan="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="16,0,0,0">
+                <Button Classes="accent" Content="Start" Command="{Binding StartCommand}" MinWidth="90" HorizontalContentAlignment="Center" />
+                <Button Content="Stop after current" Command="{Binding StopAfterCurrentCommand}" />
+                <Button Content="Stop" Command="{Binding StopCommand}" />
+                <Button Content="Show output" Command="{Binding OpenOutputCommand}" IsEnabled="{Binding HasSelection}" />
+                <Button Content="Send to Vidz" Command="{Binding SendSelectedToVidzCommand}" IsVisible="{Binding VidzInstalled}" />
+              </StackPanel>
+              <TextBlock Grid.Row="1" Text="{Binding StageText}" FontFamily="Menlo,monospace" FontSize="12.5" Margin="0,4,0,6" TextTrimming="CharacterEllipsis" />
+              <Grid Grid.Row="2" ColumnDefinitions="60,*,60,*">
+                <TextBlock Text="File" Classes="label" />
+                <ProgressBar Grid.Column="1" Value="{Binding FileProgress}" Maximum="100" Height="8" ShowProgressText="False" />
+                <TextBlock Grid.Column="2" Text="Queue" Classes="label" Margin="16,0,8,0" />
+                <ProgressBar Grid.Column="3" Value="{Binding OverallProgress}" Maximum="100" Height="8" />
+              </Grid>
+            </Grid>
+          </Border>
+
+          <!-- log -->
+          <Border Grid.Row="2" Classes="card" Padding="10,8">
+            <DockPanel>
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                <TextBlock Text="LOG" Classes="h" Margin="0" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                  <Button Content="Clear" Command="{Binding ClearLogCommand}" Padding="10,2" />
+                  <Button Content="Log files" Command="{Binding OpenLogFolderCommand}" Padding="10,2" />
+                </StackPanel>
+              </Grid>
+              <TextBox Text="{Binding LogText}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                       FontFamily="Menlo,monospace" FontSize="11.5" Background="{DynamicResource LogBackground}"
+                       CaretIndex="{Binding LogText.Length, Mode=OneWay}" />
+            </DockPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- ================================================================ TOOLS -->
+      <TabItem Header="{Binding ToolsView.TabHeader}">
+        <DockPanel DataContext="{Binding ToolsView}" x:DataType="vm:ToolsViewModel">
+          <Border DockPanel.Dock="Top" Classes="card">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Text="{Binding HardwareSummary}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding BuildChoice}" Classes="dim" />
+                <TextBlock Text="{Binding Summary}" Classes="dim" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <ProgressBar IsIndeterminate="True" Width="80" IsVisible="{Binding Checking}" />
+                <Button Content="Check for updates" Command="{Binding CheckCommand}" />
+                <Button Classes="accent" Content="Install / update all" Command="{Binding UpdateAllCommand}" />
+                <Button Content="Tools folder" Command="{Binding OpenToolsFolderCommand}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+          <ScrollViewer>
+            <ItemsControl ItemsSource="{Binding Items}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ToolViewModel">
+                  <Border Classes="card" Padding="14,8">
+                    <Grid ColumnDefinitions="300,*,Auto" RowDefinitions="Auto,Auto">
+                      <StackPanel>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding Category}" Classes="dim" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock>
+                          <Run Text="Installed: " /><Run Text="{Binding Installed}" FontWeight="SemiBold" />
+                          <Run Text="    Latest: " /><Run Text="{Binding Latest}" FontWeight="SemiBold" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding Notes}" Classes="dim" />
+                        <TextBlock Text="{Binding Message}" Foreground="{DynamicResource SystemAccentColor}" TextWrapping="Wrap" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button Content="{Binding ActionLabel}" Command="{Binding InstallCommand}" Classes.accent="{Binding UpdateAvailable}" />
+                        <Button Content="Roll back" Command="{Binding RollbackCommand}" IsVisible="{Binding CanRollback}" />
+                        <Button Content="Folder" Command="{Binding OpenFolderCommand}" />
+                        <Button Content="Web" Command="{Binding OpenHomepageCommand}" />
+                      </StackPanel>
+                      <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,6,0,0" IsVisible="{Binding Working}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
+      <!-- ================================================================ SETTINGS -->
+      <TabItem Header="Settings">
+        <ScrollViewer DataContext="{Binding SettingsView}" x:DataType="vm:SettingsViewModel">
+          <StackPanel MaxWidth="900" HorizontalAlignment="Left" Margin="0,0,10,0">
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Text="GENERAL" Classes="h" />
+                <Grid ColumnDefinitions="200,*,Auto">
+                  <TextBlock Text="Temp folder" Classes="label" />
+                  <TextBox Grid.Column="1" Text="{Binding TempDirectory}" Watermark="(default: Application Support/UpscaleForge/Temp)" />
+                  <Button Grid.Column="2" Content="…" Command="{Binding BrowseTempCommand}" Margin="6,0,0,0" />
+                </Grid>
+                <TextBlock Classes="dim" Text="{Binding TempInUse, StringFormat='In use: {0}. Video jobs keep their finished chunks here so a stopped job resumes; put it on a fast SSD with room for two chunks of frames.'}" />
+                <CheckBox Content="Check for tool updates at start-up" IsChecked="{Binding CheckToolUpdatesOnStart}" />
+                <Grid ColumnDefinitions="200,*">
+                  <TextBlock Text="GitHub token (optional)" Classes="label" />
+                  <TextBox Grid.Column="1" Text="{Binding GitHubToken}" PasswordChar="•" Watermark="raises the update-check limit from 60 to 5000 per hour" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="dim" Text="{Binding DataFolder, StringFormat='Tools, settings and logs are stored in {0}'}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Content="Open" Command="{Binding OpenDataFolderCommand}" />
+                </Grid>
+              </StackPanel>
+            </Border>
+            <Button Classes="accent" Content="Save settings" Command="{Binding SaveCommand}" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

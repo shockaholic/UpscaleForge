@@ -1,0 +1,315 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Channels;
+using UpscaleForge.Core.Engines;
+using UpscaleForge.Core.Media;
+using UpscaleForge.Core.Processes;
+using UpscaleForge.Core.Tools;
+
+namespace UpscaleForge.Core.Pipeline;
+
+/// <summary>Resume state of one video job, saved after every finished chunk.</summary>
+public sealed class VideoJobState
+{
+    public string Source { get; set; } = "";
+    public int ChunkFrames { get; set; }
+    /// <summary>Chunks 0..Completed-1 are encoded to segments and never redone.</summary>
+    public int Completed { get; set; }
+    public long FramesDone { get; set; }
+}
+
+/// <summary>
+/// Video through an ncnn engine, which only reads image files:
+///   FFmpeg decodes to raw RGB in memory -> written as uncompressed PNG frames in chunk folders (no compression cost)
+///   -> the engine upscales a whole chunk folder in one run -> FFmpeg encodes the PNG results to a segment
+///   -> segments are joined and muxed with the source's audio, subtitles, chapters and attachments.
+/// The three stages overlap (decode chunk n+1, upscale n, encode n-1) and at most two chunks of frames sit on disk.
+/// Finished segments are kept in the temp folder, so a stopped or crashed job resumes at the next chunk.
+/// </summary>
+public static class VideoUpscaler
+{
+    sealed record Chunk(int Index, string Dir, int Frames);
+
+    public static async Task<string> RunAsync(string input, string output, UpscaleContext ctx, CancellationToken ct)
+    {
+        var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
+        var src = await MediaProbe.ProbeAsync(input, ct);
+        if (src.Width <= 0 || src.Height <= 0) throw new InvalidOperationException("No video stream found.");
+        int scale = ctx.Engine.Scale;
+        int outW = src.Width * scale, outH = src.Height * scale;
+        ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH} {VideoCodecs.Label(ctx.Output.VideoCodec)}");
+        if (src.IsHdr)
+            ctx.Log("Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
+
+        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx)));
+        var statePath = Path.Combine(work, "state.json");
+        var state = Json.Load<VideoJobState>(statePath) ?? new VideoJobState
+        {
+            Source = input,
+            ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames : AutoChunkFrames(outW, outH),
+        };
+        // Only whole, existing segments count; anything after the first gap is redone.
+        int valid = 0;
+        while (valid < state.Completed && File.Exists(SegmentPath(work, valid, ctx.Output))) valid++;
+        if (valid != state.Completed) { state.Completed = valid; state.FramesDone = (long)valid * state.ChunkFrames; }
+        foreach (var d in Directory.GetDirectories(work, "chunk-*")) Directory.Delete(d, true);
+        Json.Save(statePath, state);
+
+        long total = Math.Max(1, src.FrameCountEstimate);
+        int chunksEstimate = (int)Math.Ceiling(total / (double)state.ChunkFrames);
+        if (state.Completed > 0) ctx.Log($"Resuming after chunk {state.Completed} of about {chunksEstimate} ({state.FramesDone} frames already done).");
+        ctx.Log($"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
+
+        var started = DateTime.UtcNow;
+        long framesAtStart = state.FramesDone;
+        void Report(string stage)
+        {
+            double f = Math.Min(0.99, state.FramesDone / (double)total);
+            var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+            var doneNow = state.FramesDone - framesAtStart;
+            string speed = doneNow > 0 && elapsed > 1 ? $" - {doneNow / elapsed:0.00} fps" : "";
+            string eta = doneNow > 0 && elapsed > 1 ? $", ETA {TimeSpan.FromSeconds((total - state.FramesDone) / (doneNow / elapsed)):hh\\:mm\\:ss}" : "";
+            ctx.Progress?.Report(new(f, $"{stage} ({state.FramesDone}/{total} frames{speed}{eta})"));
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var token = linked.Token;
+        var toUpscale = Channel.CreateBounded<Chunk>(1);
+        var toEncode = Channel.CreateBounded<Chunk>(1);
+
+        async Task Guard(Func<Task> stage)
+        {
+            try { await stage(); }
+            catch { linked.Cancel(); throw; }
+        }
+
+        var decode = Guard(() => DecodeAsync(ffmpeg, input, src, state, work, toUpscale.Writer, ctx, token));
+        var upscale = Guard(async () =>
+        {
+            try
+            {
+                await foreach (var chunk in toUpscale.Reader.ReadAllAsync(token))
+                {
+                    Report($"Upscaling chunk {chunk.Index + 1}/{Math.Max(chunksEstimate, chunk.Index + 1)}");
+                    await UpscaleChunkAsync(chunk, ctx, token);
+                    await toEncode.Writer.WriteAsync(chunk, token);
+                }
+                toEncode.Writer.Complete();
+            }
+            catch (Exception ex) { toEncode.Writer.TryComplete(ex); throw; }
+        });
+        var encode = Guard(async () =>
+        {
+            await foreach (var chunk in toEncode.Reader.ReadAllAsync(token))
+            {
+                Report($"Encoding chunk {chunk.Index + 1}");
+                await EncodeChunkAsync(ffmpeg, chunk, src, work, ctx, token);
+                Directory.Delete(chunk.Dir, true);
+                state.Completed = chunk.Index + 1;
+                state.FramesDone += chunk.Frames;
+                Json.Save(statePath, state);
+                Report($"Chunk {chunk.Index + 1} done");
+            }
+        });
+
+        try { await Task.WhenAll(decode, upscale, encode); }
+        catch when (ct.IsCancellationRequested)
+        {
+            ctx.Log($"Stopped. {state.Completed} chunk(s) are kept; starting this file again resumes from there.");
+            throw new OperationCanceledException(ct);
+        }
+        catch
+        {
+            // Report the first real failure, not the cancellations it caused in the other stages.
+            var real = new[] { decode, upscale, encode }
+                .Where(t => t.IsFaulted).Select(t => t.Exception!.GetBaseException())
+                .FirstOrDefault(e => e is not OperationCanceledException);
+            if (real is not null) throw real;
+            throw;
+        }
+
+        if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
+        ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
+        await MuxAsync(ffmpeg, input, src, output, work, state.Completed, ctx, ct);
+        ctx.Log($"Done: {state.FramesDone} frames, {(DateTime.UtcNow - started).TotalMinutes:0.0} min.");
+        try { Directory.Delete(work, true); } catch { }
+        ctx.Progress?.Report(new(1, "Done"));
+        return output;
+    }
+
+    /// <summary>Same source + same settings = same work folder, which is what makes resume work.</summary>
+    static string JobKey(string input, UpscaleContext ctx)
+    {
+        var fi = new FileInfo(input);
+        var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16].ToLowerInvariant();
+        var stem = new string(Path.GetFileNameWithoutExtension(input).Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').Take(40).ToArray());
+        return $"{stem}-{hash}";
+    }
+
+    /// <summary>About 2 GB of uncompressed output frames per chunk, between 24 and 600 frames.</summary>
+    public static int AutoChunkFrames(int outW, int outH) =>
+        (int)Math.Clamp(2_000_000_000L / Math.Max(1L, (long)outW * outH * 3), 24, 600);
+
+    static string SegmentPath(string work, int index, OutputSettings o) =>
+        Path.Combine(work, $"seg-{index:D5}" + (o.VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? ".mov" : ".mkv"));
+
+    static async Task DecodeAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string work,
+        ChannelWriter<Chunk> writer, UpscaleContext ctx, CancellationToken ct)
+    {
+        try
+        {
+            long startFrame = (long)state.Completed * state.ChunkFrames;
+            var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
+            if (startFrame > 0)
+            {
+                // Accurate input seek to just before the first frame of the next chunk.
+                var t = (startFrame - 0.25) / src.Fps;
+                args.AddRange(["-ss", t.ToString("0.######", CultureInfo.InvariantCulture)]);
+            }
+            var matrix = VideoCodecs.SourceMatrix(src);
+            args.AddRange(["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format=rgb24",
+                "-fps_mode", "cfr", "-r", src.FrameRate,
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+            var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
+            ctx.Log(spec.CommandLine);
+
+            var errors = new StringBuilder();
+            var (proc, stderr) = ProcessRunner.StartBinaryReader(spec, l => { lock (errors) errors.AppendLine(l); });
+            using var _ = proc;
+            using var reg = ct.Register(() => ProcessRunner.Kill(proc));
+            var stdout = proc.StandardOutput.BaseStream;
+
+            int frameBytes = src.Width * src.Height * 3;
+            var png = new PngWriter(src.Width, src.Height);
+            var frame = new byte[frameBytes];
+            int index = state.Completed;
+            bool eof = false;
+            while (!eof)
+            {
+                var dir = Path.Combine(work, $"chunk-{index:D5}");
+                var inDir = AppPaths.Ensure(Path.Combine(dir, "in"));
+                int n = 0;
+                while (n < state.ChunkFrames)
+                {
+                    int read = await ReadFrameAsync(stdout, frame, ct);
+                    if (read < frameBytes) { eof = true; break; }
+                    n++;
+                    await png.WriteAsync(Path.Combine(inDir, $"f{n:D8}.png"), frame, ct);
+                }
+                if (n == 0) { Directory.Delete(dir, true); break; }
+                await writer.WriteAsync(new Chunk(index, dir, n), ct);
+                index++;
+            }
+            await proc.WaitForExitAsync(CancellationToken.None);
+            await stderr;
+            ct.ThrowIfCancellationRequested();
+            if (proc.ExitCode != 0)
+                throw new InvalidOperationException($"FFmpeg decoding failed (exit code {proc.ExitCode}): {errors.ToString().Trim()}");
+            writer.Complete();
+        }
+        catch (Exception ex) { writer.TryComplete(ex); throw; }
+    }
+
+    static async Task<int> ReadFrameAsync(Stream s, byte[] buf, CancellationToken ct)
+    {
+        int total = 0;
+        while (total < buf.Length)
+        {
+            int n = await s.ReadAsync(buf.AsMemory(total), ct);
+            if (n == 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    static async Task UpscaleChunkAsync(Chunk chunk, UpscaleContext ctx, CancellationToken ct)
+    {
+        var inDir = Path.Combine(chunk.Dir, "in");
+        var outDir = AppPaths.Ensure(Path.Combine(chunk.Dir, "out"));
+        var spec = EngineCatalog.BuildCommand(ctx.Engine, inDir, outDir, "png");
+        if (chunk.Index == 0 || chunk.Index % 50 == 0) ctx.Log(spec.CommandLine);
+        await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct);
+        int got = Directory.GetFiles(outDir, "*.png").Length;
+        if (got != chunk.Frames)
+            throw new InvalidOperationException($"{EngineCatalog.Get(ctx.Engine.Engine).Name} wrote {got} of {chunk.Frames} frames for chunk {chunk.Index + 1}.");
+        Directory.Delete(inDir, true);
+    }
+
+    static async Task EncodeChunkAsync(string ffmpeg, Chunk chunk, MediaInfo src, string work, UpscaleContext ctx, CancellationToken ct)
+    {
+        var seg = SegmentPath(work, chunk.Index, ctx.Output);
+        var tmp = seg + ".part" + Path.GetExtension(seg);
+        var args = new List<string>
+        {
+            "-hide_banner", "-nostdin", "-loglevel", "error",
+            "-framerate", src.FrameRate, "-start_number", "1", "-i", Path.Combine(chunk.Dir, "out", "f%08d.png"),
+        };
+        args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src));
+        args.AddRange(["-y", tmp]);
+        var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
+        if (chunk.Index == 0) ctx.Log(spec.CommandLine);
+        await Upscaler.RunToolAsync(spec, "FFmpeg (encode segment)", ctx.Log, ct);
+        File.Move(tmp, seg, true);
+    }
+
+    static async Task MuxAsync(string ffmpeg, string input, MediaInfo src, string output, string work, int segments,
+        UpscaleContext ctx, CancellationToken ct)
+    {
+        var list = Path.Combine(work, "segments.txt");
+        await File.WriteAllLinesAsync(list, Enumerable.Range(0, segments)
+            .Select(i => "file '" + SegmentPath(work, i, ctx.Output).Replace("'", "'\\''") + "'"), ct);
+
+        bool mov = ctx.Output.EffectiveContainer == VideoContainer.Mov;
+        List<string> Build(bool transcodeAudio)
+        {
+            var a = new List<string>
+            {
+                "-hide_banner", "-nostdin", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", list,
+                "-i", input,
+                "-map", "0:v:0", "-map", "1:a?",
+            };
+            if (mov)
+            {
+                // MOV only carries text subtitles (as mov_text); bitmap subtitles are left out.
+                foreach (var s in src.Subtitles.Where(s => s.IsText)) a.AddRange(["-map", $"1:{s.Index}"]);
+            }
+            else
+            {
+                a.AddRange(["-map", "1:s?", "-map", "1:t?"]);
+            }
+            a.AddRange(["-map_chapters", "1", "-map_metadata", "1", "-c", "copy"]);
+            if (transcodeAudio) a.AddRange(["-c:a", "pcm_s24le"]);
+            if (mov) a.AddRange(["-c:s", "mov_text", "-movflags", "+faststart"]);
+            a.AddRange(["-y", output]);
+            return a;
+        }
+
+        if (mov && src.Subtitles.Any(s => !s.IsText))
+            ctx.Log($"Note: {src.Subtitles.Count(s => !s.IsText)} bitmap subtitle track(s) cannot go into MOV and are left out. Use MKV to keep them.");
+        var spec = new ProcessSpec { FileName = ffmpeg, Args = Build(false) };
+        ctx.Log(spec.CommandLine);
+        try
+        {
+            try
+            {
+                await Upscaler.RunToolAsync(spec, "FFmpeg (mux)", ctx.Log, ct);
+            }
+            catch (InvalidOperationException) when (mov && !ct.IsCancellationRequested)
+            {
+                // Some audio formats (Vorbis, WMA...) cannot be copied into MOV: store them as 24-bit PCM instead.
+                ctx.Log("Copying the audio into MOV failed; retrying with the audio as 24-bit PCM.");
+                await Upscaler.RunToolAsync(new ProcessSpec { FileName = ffmpeg, Args = Build(true) }, "FFmpeg (mux)", ctx.Log, ct);
+            }
+        }
+        catch
+        {
+            // Leave no half-written file behind; the segments stay in the work folder, so a retry only re-muxes.
+            try { File.Delete(output); } catch { }
+            throw;
+        }
+    }
+}

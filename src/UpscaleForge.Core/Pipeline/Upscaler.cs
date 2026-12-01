@@ -1,0 +1,131 @@
+using UpscaleForge.Core.Engines;
+using UpscaleForge.Core.Media;
+using UpscaleForge.Core.Processes;
+using UpscaleForge.Core.Tools;
+
+namespace UpscaleForge.Core.Pipeline;
+
+public sealed record JobProgress(double Fraction, string Stage);
+
+/// <summary>Everything one file's job needs. Settings are copies, so changing the panel mid-job has no effect.</summary>
+public sealed class UpscaleContext
+{
+    public required EngineSettings Engine { get; init; }
+    public required OutputSettings Output { get; init; }
+    public required string TempRoot { get; init; }
+    /// <summary>Output folder; empty = next to the source.</summary>
+    public string OutputDirectory { get; init; } = "";
+    public Action<string> Log { get; init; } = _ => { };
+    public IProgress<JobProgress>? Progress { get; init; }
+}
+
+/// <summary>Runs one queued file through the right pipeline and returns the output path.</summary>
+public static class Upscaler
+{
+    public static async Task<string> RunAsync(string input, UpscaleContext ctx, CancellationToken ct)
+    {
+        // Tools run with their own folder as the working directory, so every path must be absolute.
+        input = Path.GetFullPath(input);
+        if (!File.Exists(input)) throw new FileNotFoundException("Source file not found: " + input);
+        EngineCatalog.Normalize(ctx.Engine);
+        var engine = EngineCatalog.Get(ctx.Engine.Engine);
+        ToolManager.Require(engine.ToolId);
+        ToolManager.Require(ToolCatalog.FFmpeg);
+        if (EngineCatalog.MissingModelFile(ctx.Engine) is { } missing)
+            throw new FileNotFoundException($"{engine.Name} has no model file for this combination: {missing}");
+
+        var kind = MediaProbe.KindOf(input);
+        var ext = kind == MediaKind.Image ? ctx.Output.ImageExtension : ctx.Output.VideoExtension;
+        var output = OutputPath(input, ctx.OutputDirectory, EngineCatalog.Tag(ctx.Engine), ext);
+        ctx.Log($"{Path.GetFileName(input)} -> {output}");
+        ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, " +
+                $"denoise {EngineCatalog.NoiseLabel(ctx.Engine.Engine, ctx.Engine.Noise)}, GPU {ctx.Engine.Gpu}" +
+                (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : "") + (ctx.Engine.Tta ? ", TTA" : ""));
+
+        return kind switch
+        {
+            MediaKind.Image => await ImageUpscaler.RunAsync(input, output, ctx, ct),
+            MediaKind.Video => await VideoUpscaler.RunAsync(input, output, ctx, ct),
+            _ => throw new NotSupportedException("Not an image or video file: " + input),
+        };
+    }
+
+    /// <summary>"folder/name_tag.ext"; adds " (2)", " (3)"... instead of overwriting an existing file.</summary>
+    public static string OutputPath(string input, string outputDir, string tag, string ext)
+    {
+        var dir = string.IsNullOrWhiteSpace(outputDir) ? Path.GetDirectoryName(Path.GetFullPath(input))! : AppPaths.Ensure(Path.GetFullPath(outputDir));
+        var stem = Path.GetFileNameWithoutExtension(input) + "_" + tag;
+        var path = Path.Combine(dir, stem + ext);
+        for (int i = 2; File.Exists(path); i++) path = Path.Combine(dir, $"{stem} ({i}){ext}");
+        return path;
+    }
+
+    internal static async Task RunToolAsync(ProcessSpec spec, string what, Action<string> log, CancellationToken ct, Action<string>? onLine = null)
+    {
+        var tail = new Queue<string>();
+        int code = await ProcessRunner.RunAsync(spec, line =>
+        {
+            lock (tail) { tail.Enqueue(line); if (tail.Count > 30) tail.Dequeue(); }
+            onLine?.Invoke(line);
+        }, ct);
+        if (code != 0)
+        {
+            string output;
+            lock (tail) output = string.Join('\n', tail);
+            log($"{what} failed (exit code {code}): {spec.CommandLine}\n{output}");
+            throw new InvalidOperationException($"{what} failed (exit code {code}). " + tail.LastOrDefault());
+        }
+    }
+}
+
+public static class ImageUpscaler
+{
+    public static async Task<string> RunAsync(string input, string output, UpscaleContext ctx, CancellationToken ct)
+    {
+        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "image-" + Guid.NewGuid().ToString("N")[..10]));
+        try
+        {
+            var source = input;
+            if (!MediaProbe.EngineReadsDirectly(input))
+            {
+                // TIFF, HEIC, BMP...: the engines read PNG, JPEG and WebP only.
+                source = Path.Combine(work, "source.png");
+                ctx.Progress?.Report(new(0, "Converting to PNG"));
+                await Upscaler.RunToolAsync(new()
+                {
+                    FileName = ToolManager.Require(ToolCatalog.FFmpeg),
+                    Args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", input, "-frames:v", "1", "-y", source],
+                }, "FFmpeg (convert to PNG)", ctx.Log, ct);
+            }
+
+            ctx.Progress?.Report(new(0.05, "Upscaling"));
+            var tmpOut = Path.Combine(work, "out" + ctx.Output.ImageExtension);
+            var spec = EngineCatalog.BuildCommand(ctx.Engine, source, tmpOut, ctx.Output.EngineImageFormat);
+            ctx.Log(spec.CommandLine);
+            await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct, line =>
+            {
+                // The engines print "12.34%" per tile.
+                if (line.EndsWith('%') && double.TryParse(line.TrimEnd('%'), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var pct))
+                    ctx.Progress?.Report(new(0.05 + 0.95 * pct / 100, "Upscaling"));
+            });
+            if (!File.Exists(tmpOut) && File.Exists(tmpOut + ".png"))
+            {
+                // Images with an alpha channel always come out as PNG (the engine appends ".png").
+                tmpOut += ".png";
+                output = Path.ChangeExtension(output, null) + ".png";
+                for (int i = 2; File.Exists(output); i++) output = Path.ChangeExtension(output, null) + $" ({i}).png";
+                ctx.Log("The image has transparency, so the result is saved as PNG.");
+            }
+            if (!File.Exists(tmpOut) || new FileInfo(tmpOut).Length == 0)
+                throw new InvalidOperationException("The engine finished but wrote no image. Check the log above.");
+            File.Move(tmpOut, output);
+            ctx.Progress?.Report(new(1, "Done"));
+            return output;
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch { }
+        }
+    }
+}

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Makes small synthetic test files with the installed FFmpeg.
+#   testmedia/make-clips.sh <tools-folder> <out-folder>
+set -eu
+TOOLS="$1"
+OUT="$2"
+FF="$TOOLS/FFmpeg/ffmpeg"
+mkdir -p "$OUT"
+cd "$OUT"
+
+cat > chapters.ffmeta <<'META'
+;FFMETADATA1
+title=UpscaleForge test clip
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=2500
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=2500
+END=5005
+title=Part B
+META
+
+cat > subs.srt <<'SRT'
+1
+00:00:00,500 --> 00:00:02,000
+First subtitle
+
+2
+00:00:02,500 --> 00:00:04,500
+Second subtitle
+SRT
+
+Q="-hide_banner -loglevel error -y"
+# 5 s, 23.976 fps, 320x180 H.264 + AAC stereo + SRT + 2 chapters (MKV).
+"$FF" $Q -f lavfi -i "testsrc2=size=320x180:rate=24000/1001:duration=5.005" \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=5.005" -i subs.srt -f ffmetadata -i chapters.ffmeta \
+  -map 0:v -map 1:a -map 2:s -map_metadata 3 -map_chapters 3 \
+  -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -ac 2 -c:s srt \
+  -metadata:s:a:0 language=jpn -metadata:s:s:0 language=eng sd_clip.mkv
+# 2 s, 30 fps, 256x144 MP4 with AAC (MOV/ProRes path).
+"$FF" $Q -f lavfi -i "smptehdbars=size=256x144:rate=30:duration=2" -f lavfi -i "sine=frequency=880:duration=2" \
+  -c:v libx264 -pix_fmt yuv420p -c:a aac short.mp4
+# Images: PNG with alpha, JPEG, TIFF (converted to PNG before the engine).
+"$FF" $Q -f lavfi -i "testsrc2=size=200x150" -frames:v 1 -vf format=rgba,colorchannelmixer=aa=0.6 alpha.png
+"$FF" $Q -f lavfi -i "mandelbrot=size=240x160" -frames:v 1 -q:v 2 photo.jpg
+"$FF" $Q -f lavfi -i "rgbtestsrc=size=160x120" -frames:v 1 scan.tif
+ls -l
