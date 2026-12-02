@@ -2,7 +2,7 @@
 # End-to-end upscale matrix against the synthetic clips from make-clips.sh.
 #   testmedia/run-tests.sh [gpu|cpu]
 # gpu (default): every engine on the Mac's GPU. Run this on a real Mac.
-# cpu: only Real-CUGAN on the CPU (GitHub's macOS runners have no usable GPU), still covering
+# cpu: Real-CUGAN, RealSR, RIFE and PyTorch on the CPU (GitHub's macOS runners have no usable GPU), still covering
 #      the decode -> chunk -> encode -> mux pipeline, every output codec, resume and images.
 cd "$(dirname "$0")/.."
 MODE="${1:-gpu}"
@@ -53,6 +53,20 @@ if [ "$MODE" = gpu ]; then
   run w2x_upconv_img       $C/photo.jpg engine=Waifu2x model=models-upconv_7_photo scale=2 noise=1 format=Webp
   run esrgan_anime_img     $C/alpha.png engine=RealEsrgan model=realesrgan-x4plus-anime scale=4
   run w2x_tif_img          $C/scan.tif engine=Waifu2x scale=4 noise=2 format=Jpg
+  run realsr_prores        $C/short.mp4 engine=RealSr codec=ProRes422HQ
+  expect 'short_realsr-DF2K_JPEG-x4.mkv' 1024 60 0 0
+  run srmd_x3_ffv1         $C/short.mp4 engine=Srmd scale=3 noise=3 codec=FFV1
+  expect 'short_srmd-x3-n3.mkv' 768 60 0 0
+  run srmd_img             $C/photo.jpg engine=Srmd scale=2 noise=-1
+  # Frame interpolation (after upscaling, per chunk)
+  run cugan_rife2x         $C/sd_clip.mkv engine=RealCugan scale=2 interp=Rife chunk=50
+  expect 'sd_clip_realcugan-se-x2-n-1_rife-v4.6-2x.mkv' 640 240 1 2
+  run esrgan_rife3x_ffv1   $C/short.mp4 engine=RealEsrgan scale=2 interp=Rife mult=3 codec=FFV1
+  expect 'short_realesrgan-av3-x2_rife-v4.6-3x.mkv' 512 180 0 0
+  run cain_only_mov        $C/short.mp4 interp=Cain iskip=1 codec=ProRes4444 container=Mov
+  expect 'short_cain-2x.mov' 256 120 0 0
+  run dain_only            $C/short.mp4 interp=Dain iskip=1 chunk=25
+  expect 'short_best-2x.mkv' 256 120 0 0
 else
   run cugan_cpu_prores     $C/sd_clip.mkv engine=RealCugan gpu=cpu scale=2 codec=ProRes422HQ chunk=40
   expect 'sd_clip_realcugan-se-x2-n-1.mkv' 640 120 1 2
@@ -65,6 +79,11 @@ else
   run cugan_cpu_img        $C/photo.jpg engine=RealCugan gpu=cpu scale=2 format=Webp
   run cugan_cpu_alpha      $C/alpha.png engine=RealCugan gpu=cpu scale=2
   run cugan_cpu_tif        $C/scan.tif engine=RealCugan gpu=cpu scale=2 format=Jpg
+  run realsr_cpu_img       $C/photo.jpg engine=RealSr model=models-DF2K gpu=cpu
+  run cugan_rife_cpu       $C/short.mp4 engine=RealCugan gpu=cpu scale=2 interp=Rife igpu=cpu chunk=25
+  expect 'short_realcugan-se-x2-n-1_rife-v4.6-2x.mkv' 512 120 0 0
+  run rife_cpu_3x_mov      $C/short.mp4 interp=Rife igpu=cpu iskip=1 mult=3 codec=ProRes4444 container=Mov
+  expect 'short_rife-v4.6-3x.mov' 256 180 0 0
 fi
 
 # PyTorch (spandrel) engine: runs when Python + PyTorch is installed and the small Compact test model is in the
@@ -95,31 +114,34 @@ psnr() {
 }
 
 # Resume: stop part-way, start again, and check every frame lines up with the source.
-# resume_test <label> <output file name> <fraction to stop at> <engine args...>  (segments of 30 frames)
+# resume_test <label> <output file> <fraction to stop at> <width> <frame multiplier> <engine args...>  (segments of 30 frames)
 resume_test() {
-  rlabel=$1; rname=$2; rstop=$3; shift 3
+  rlabel=$1; rname=$2; rstop=$3; rwidth=$4; rmult=$5; shift 5
   echo "resume test ($rlabel):"
   OUTDIR="$O/resume-$rlabel"; mkdir -p "$OUTDIR"
   run resume_stop  $C/sd_clip.mkv "$@" codec=ProRes422HQ chunk=30 stopat=$rstop
   run resume_rest  $C/sd_clip.mkv "$@" codec=ProRes422HQ chunk=30
-  expect "$rname" 640 120 1 2
+  expect "$rname" $rwidth $((120 * rmult)) 1 2
   f="$O/resume-$rlabel/$rname"
   unset OUTDIR
-  # Frames 29/30/31 straddle a segment boundary; 60 and up were decoded after the resume seek.
+  # Source frames 29/30/31 straddle a segment boundary; 60 and up were decoded after the resume seek.
+  # Output frame k x multiplier must be source frame k (interpolated frames sit in between).
   for k in 1 29 30 31 60 90 119; do
-    prev=$(psnr "$f" $k $((k-1))); same=$(psnr "$f" $k $k); next=$(psnr "$f" $k $((k+1)))
+    o=$((k * rmult))
+    prev=$(psnr "$f" $o $((k-1))); same=$(psnr "$f" $o $k); next=$(psnr "$f" $o $((k+1)))
     if awk -v p="$prev" -v s="$same" -v n="$next" 'BEGIN { exit !(s > p + 3 && (n == "" || s > n + 3)) }'; then
-      echo "  aligned ok   frame $k: same $same dB, neighbours $prev / ${next:-none} dB"
+      echo "  aligned ok   frame $k (out $o): same $same dB, neighbours $prev / ${next:-none} dB"
     else
-      echo "  ALIGNMENT FAILED frame $k: same $same dB, neighbours $prev / ${next:-none} dB"
+      echo "  ALIGNMENT FAILED frame $k (out $o): same $same dB, neighbours $prev / ${next:-none} dB"
     fi
   done
 }
 
 # Stop once 40% is done: two of four segments are finished, the third is in progress and must be redone.
-G=""; [ "$MODE" = cpu ] && G="gpu=cpu"
-resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 engine=RealCugan scale=2 $G
-[ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 engine=PyTorch model=$TM $G
+G=""; IG=""; [ "$MODE" = cpu ] && { G="gpu=cpu"; IG="igpu=cpu"; }
+resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 640 1 engine=RealCugan scale=2 $G
+[ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 640 1 engine=PyTorch model=$TM $G
+resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
 
 echo "outputs:"
 ls -lR "$O" | grep -E "\.(mkv|mov|png|webp|jpg)$" | awk '{print "  " $5 "\t" $9, $10, $11}'

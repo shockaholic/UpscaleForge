@@ -16,6 +16,8 @@ public partial class MainWindow : Window, IUiServices
         AddHandler(DragDrop.DropEvent, OnDrop);
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT") is { Length: > 0 } shot)
             Opened += async (_, _) => await SaveScreenshotsAsync(shot);
+        else
+            Opened += (_, _) => (DataContext as MainViewModel)?.Upscale.AutoStartIfWanted();
     }
 
     /// <summary>
@@ -25,6 +27,8 @@ public partial class MainWindow : Window, IUiServices
     async Task SaveScreenshotsAsync(string prefix)
     {
         if (DataContext is not MainViewModel vm) return;
+        // UPSCALEFORGE_SCREENSHOT_HEIGHT=1400 makes the window taller, to see the cards below the fold.
+        if (int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_HEIGHT"), out var h) && h > 0) Height = h;
         await Task.Delay(2500); // let probes and the tool check fill in
         // UPSCALEFORGE_AUTOSTART=1 also runs the queue first (tests the UI's run loop end to end).
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_AUTOSTART") == "1")

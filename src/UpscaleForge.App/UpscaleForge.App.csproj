@@ -9,7 +9,7 @@
     <AssemblyName>UpscaleForge</AssemblyName>
     <RootNamespace>UpscaleForge.App</RootNamespace>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
 
     <!-- Apple Silicon only. build/macos/make-app.sh publishes self-contained into UpscaleForge.app. -->
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">osx-arm64</RuntimeIdentifier>

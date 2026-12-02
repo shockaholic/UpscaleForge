@@ -54,6 +54,13 @@ public static class Json
 
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
 
+    /// <summary>Copies every public read/write property (shallow). Keeps object identity for bound settings.</summary>
+    public static void CopyInto<T>(T from, T to) where T : class
+    {
+        foreach (var p in typeof(T).GetProperties().Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0))
+            p.SetValue(to, p.GetValue(from));
+    }
+
     public static T Clone<T>(T value) =>
         JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Options), Options)!;
 }

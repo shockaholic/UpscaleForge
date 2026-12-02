@@ -12,6 +12,7 @@ using UpscaleForge.Core.Tools;
 //        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1
 //        (PyTorch: model = a file in the Models folder; the scale comes from the model)
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
+//        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //   --probe <file>                     prints what the app sees in a file
 //   --getmodel <openmodeldb id...>     downloads models from OpenModelDB into the Models folder (PASS/FAIL each)
@@ -27,6 +28,13 @@ if (args.Length > 1 && args[0] == "--upscale") return await UpscaleAsync(args[1]
 if (args.Length > 0 && args[0] == "--pngcheck") return await PngCheckAsync();
 if (args.Length > 1 && args[0] == "--getmodel") return await GetModelsAsync(args[1..]);
 if (args.Length > 0 && args[0] == "--omdb") return await OmdbStatsAsync();
+if (args.Length > 0 && args[0] == "--presets")
+{
+    foreach (var p in Presets.All())
+        Console.WriteLine($"{p.Name,-42} {p.Engine.Engine,-10} {(p.OmdbModelId.Length > 0 ? p.OmdbModelId : p.Engine.Model),-36} tile {p.Engine.TileSize,4}" +
+                          (p.Interpolation.Enabled ? $"  + {p.Interpolation.Model} {p.Interpolation.Multiplier}x" + (p.Interpolation.SkipUpscale ? " only" : "") : ""));
+    return 0;
+}
 if (args.Length > 0 && args[0] == "--models")
 {
     await ModelLibrary.ScanAsync(Console.WriteLine, CancellationToken.None);
@@ -122,8 +130,34 @@ static int SelfTest()
     Check("omdb: video and 1-channel models flagged", cat.Models.First(m => m.Id == "2x-V").Unsupported!.StartsWith("video")
                                                     && cat.Models.First(m => m.Id == "1x-G").Unsupported is not null);
 
+    // Step 3: interpolation, presets, saved queue.
+    Check("interp: rate x2 keeps NTSC denominator", InterpolationCatalog.MultiplyRate("24000/1001", 2) == "48000/1001"
+                                                 && InterpolationCatalog.MultiplyRate("25", 3) == "75");
+    var ip = new InterpolationSettings { Engine = InterpolatorKind.Cain, Model = "rife-v4.6", Multiplier = 4, Gpu = "cpu" };
+    InterpolationCatalog.Normalize(ip);
+    Check("interp: CAIN normalizes to 2x on the GPU", ip.Model == "cain" && ip.Multiplier == 2 && ip.Gpu == "auto");
+    Check("interp: only RIFE v4 and DAIN take any multiplier",
+        InterpolationCatalog.Multipliers(new() { Model = "rife-v4.6" }).Contains(8)
+        && InterpolationCatalog.Multipliers(new() { Model = "rife-anime" }).SequenceEqual([2])
+        && InterpolationCatalog.Multipliers(new() { Engine = InterpolatorKind.Dain, Model = "best" }).Contains(3));
+    Check("presets: transformer tiles by memory", Presets.TorchTile(32, true) == 512 && Presets.TorchTile(64, true) == 768
+                                                  && Presets.TorchTile(128, true) == 0 && Presets.TorchTile(16, false) == 0);
+    Check("presets: DRCT-L only from 64 GB", !Presets.BuiltIn(32).Any(p => p.Name.Contains("DRCT"))
+                                             && Presets.BuiltIn(128).Any(p => p.Name.Contains("DRCT")));
+    var ps = new AppSettings();
+    var engineRef = ps.Engine;
+    Presets.Apply(Presets.BuiltIn(32).First(p => p.Interpolation.Enabled && !p.Interpolation.SkipUpscale), ps);
+    Check("presets: apply keeps the bound objects", ReferenceEquals(engineRef, ps.Engine) && ps.Engine.Engine == EngineKind.RealCugan
+                                                    && ps.Interpolation.Enabled && ps.Interpolation.Multiplier == 2);
+
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);
+    var qfile = Path.Combine(dir, "queue.json");
+    var qmedia = Path.Combine(dir, "a.mkv");
+    File.WriteAllText(qmedia, "");
+    QueueStore.Save([new() { Path = qmedia, State = "Running" }, new() { Path = Path.Combine(dir, "gone.mkv") }], qfile);
+    var q = QueueStore.Load(qfile);
+    Check("queue: running comes back stopped, missing files dropped", q.Count == 1 && q[0].State == "Stopped" && q[0].Stage.Length > 0);
     var first = Upscaler.OutputPath(Path.Combine(dir, "clip.mkv"), "", "tag", ".mov");
     File.WriteAllText(first, "");
     var second = Upscaler.OutputPath(Path.Combine(dir, "clip.mkv"), "", "tag", ".mov");
@@ -204,6 +238,32 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         ImageFormat = Enum.Parse<ImageFormat>(Get("format", "Png"), true),
         ChunkFrames = int.Parse(Get("chunk", "0")),
     };
+    InterpolationSettings? interp = null;
+    if (Get("interp", "") is { Length: > 0 } ie)
+    {
+        interp = new InterpolationSettings
+        {
+            Enabled = true,
+            Engine = Enum.Parse<InterpolatorKind>(ie, true),
+            Multiplier = int.Parse(Get("mult", "2")),
+            SkipUpscale = Get("iskip", "0") == "1",
+            Gpu = Get("igpu", "auto"),
+        };
+        interp.Model = Get("imodel", InterpolationCatalog.Get(interp.Engine).Models[0].Id);
+    }
+    if (Get("preset", "") is { Length: > 0 } presetName)
+    {
+        // Applies a preset the way the Upscale tab does (downloads its OpenModelDB model if needed).
+        var preset = Presets.All().FirstOrDefault(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase))
+                     ?? throw new ArgumentException("No preset named " + presetName);
+        var settings = new AppSettings { Output = output };
+        Presets.Apply(preset, settings);
+        if (preset.OmdbModelId.Length > 0) settings.Engine.Model = await Presets.EnsureModelAsync(preset, null, CancellationToken.None);
+        engine = settings.Engine;
+        interp = settings.Interpolation.Enabled ? settings.Interpolation : null;
+        Console.WriteLine($"  preset {preset.Name}: {engine.Engine} {engine.Model} x{engine.Scale} tile {engine.TileSize}" +
+                          (interp is null ? "" : $", {interp.Model} {interp.Multiplier}x"));
+    }
     using var cts = new CancellationTokenSource();
     if (int.TryParse(Get("stopafter", ""), out var stopAfter)) cts.CancelAfter(TimeSpan.FromSeconds(stopAfter));
     double stopAt = double.TryParse(Get("stopat", ""), System.Globalization.CultureInfo.InvariantCulture, out var sa) ? sa : 2;
@@ -212,6 +272,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
     {
         Engine = engine,
         Output = output,
+        Interpolation = interp,
         TempRoot = new AppSettings().ResolveTemp(),
         OutputDirectory = Get("out", ""),
         Log = l => Console.WriteLine("  " + l),

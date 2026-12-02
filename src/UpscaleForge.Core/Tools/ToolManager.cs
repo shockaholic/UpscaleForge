@@ -140,7 +140,7 @@ public sealed class ToolManager
         foreach (var pattern in def.Assets)
         {
             var rx = new Regex(pattern, RegexOptions.IgnoreCase);
-            foreach (var rel in releases.Where(r => !r.Draft && !r.Prerelease))
+            foreach (var rel in releases.Where(r => !r.Draft && !r.Prerelease && !def.ExcludeTags.Contains(r.TagName)))
             foreach (var asset in rel.Assets)
             {
                 var m = rx.Match(asset.Name);

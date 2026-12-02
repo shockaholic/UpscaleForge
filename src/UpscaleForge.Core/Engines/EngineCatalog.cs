@@ -3,7 +3,7 @@ using UpscaleForge.Core.Tools;
 
 namespace UpscaleForge.Core.Engines;
 
-public enum EngineKind { RealEsrgan, RealCugan, Waifu2x, PyTorch }
+public enum EngineKind { RealEsrgan, RealCugan, Waifu2x, PyTorch, RealSr, Srmd }
 
 /// <summary>What the user picked on the engine panel. Persisted in settings and part of the video resume key.</summary>
 public sealed class EngineSettings
@@ -55,6 +55,7 @@ public sealed class EngineInfo
 public static class EngineCatalog
 {
     static readonly int[] W2xNoise = [-1, 0, 1, 2, 3];
+    static readonly int[] SrmdNoise = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
     public static IReadOnlyList<EngineInfo> All { get; } =
     [
@@ -90,6 +91,26 @@ public static class EngineCatalog
                 new() { Id = "models-cunet", Label = "cunet", Options = new Dictionary<int, int[]> { [1] = [0, 1, 2, 3], [2] = W2xNoise, [4] = W2xNoise, [8] = W2xNoise } },
                 new() { Id = "models-upconv_7_anime_style_art_rgb", Label = "upconv_7 anime", Options = new Dictionary<int, int[]> { [2] = W2xNoise, [4] = W2xNoise, [8] = W2xNoise } },
                 new() { Id = "models-upconv_7_photo", Label = "upconv_7 photo", Options = new Dictionary<int, int[]> { [2] = W2xNoise, [4] = W2xNoise, [8] = W2xNoise } },
+            ],
+        },
+        new()
+        {
+            Kind = EngineKind.RealSr, Name = "RealSR", ToolId = ToolCatalog.RealSr, SupportsCpu = true,
+            Description = "4x upscaler trained on real camera degradations. DF2K_JPEG also removes JPEG artefacts.",
+            Models =
+            [
+                new() { Id = "models-DF2K_JPEG", Label = "DF2K_JPEG (photos, JPEG artefacts)", Options = new Dictionary<int, int[]> { [4] = [] } },
+                new() { Id = "models-DF2K", Label = "DF2K (clean photos)", Options = new Dictionary<int, int[]> { [4] = [] } },
+            ],
+        },
+        new()
+        {
+            Kind = EngineKind.Srmd, Name = "SRMD", ToolId = ToolCatalog.Srmd,
+            Description = "Upscaler with 11 denoise levels for noisy, blurry or old sources.",
+            Models =
+            [
+                new() { Id = "models-srmd", Label = "srmd", Options = new Dictionary<int, int[]>
+                    { [2] = SrmdNoise, [3] = SrmdNoise, [4] = SrmdNoise } },
             ],
         },
         new()
@@ -148,6 +169,8 @@ public static class EngineCatalog
     {
         EngineKind.RealEsrgan => $"realesrgan-{(s.Model == "realesr-animevideov3" ? "av3" : s.Model.Replace("realesrgan-", ""))}-x{s.Scale}",
         EngineKind.PyTorch => SafeTag(Path.GetFileNameWithoutExtension(s.Model)),
+        EngineKind.RealSr => $"realsr-{s.Model.Replace("models-", "")}-x{s.Scale}",
+        EngineKind.Srmd => $"srmd-x{s.Scale}-n{s.Noise}",
         EngineKind.RealCugan => $"realcugan-{s.Model.Replace("models-", "")}-x{s.Scale}-n{s.Noise}",
         _ => $"waifu2x-{s.Model.Replace("models-", "").Replace("_anime_style_art_rgb", "-anime")}-x{s.Scale}-n{s.Noise}",
     };
@@ -173,8 +196,12 @@ public static class EngineCatalog
             case EngineKind.RealEsrgan:
                 args.AddRange(["-m", Path.Combine(dir, "models"), "-n", s.Model]);
                 break;
+            case EngineKind.RealSr:
+                args.AddRange(["-m", Path.Combine(dir, s.Model)]);
+                break;
             case EngineKind.RealCugan:
             case EngineKind.Waifu2x:
+            case EngineKind.Srmd:
                 args.AddRange(["-m", Path.Combine(dir, s.Model), "-n", s.Noise.ToString()]);
                 break;
         }
@@ -198,6 +225,8 @@ public static class EngineCatalog
         {
             EngineKind.RealEsrgan => Path.Combine(dir, "models",
                 s.Model == "realesr-animevideov3" ? $"{s.Model}-x{s.Scale}.param" : $"{s.Model}.param"),
+            EngineKind.RealSr => Path.Combine(dir, s.Model, $"x{s.Scale}.param"),
+            EngineKind.Srmd => Path.Combine(dir, s.Model, s.Noise < 0 ? $"srmdnf_x{s.Scale}.param" : $"srmd_x{s.Scale}.param"),
             EngineKind.RealCugan => Path.Combine(dir, s.Model, s.Noise switch
             {
                 -1 => $"up{s.Scale}x-conservative.param",

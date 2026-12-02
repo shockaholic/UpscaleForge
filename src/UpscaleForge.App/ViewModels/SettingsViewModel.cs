@@ -15,6 +15,31 @@ public partial class SettingsViewModel : ObservableObject
         _tempDirectory = s.TempDirectory;
         _gitHubToken = s.GitHubToken;
         _checkToolUpdatesOnStart = s.CheckToolUpdatesOnStart;
+        _resumeQueueOnStart = s.ResumeQueueOnStart;
+        RefreshJobs();
+    }
+
+    [ObservableProperty] private bool _resumeQueueOnStart;
+    [ObservableProperty] private string _jobsSummary = "";
+
+    /// <summary>Unfinished video jobs keep their segments in the temp folder until they finish or are deleted here.</summary>
+    void RefreshJobs()
+    {
+        var dirs = Directory.Exists(_main.Settings.ResolveTemp())
+            ? Directory.GetDirectories(_main.Settings.ResolveTemp(), "video-*") : [];
+        long bytes = dirs.Sum(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length));
+        JobsSummary = dirs.Length == 0 ? "No unfinished video jobs."
+            : $"{dirs.Length} unfinished video job(s) keep {bytes / 1e9:0.00} GB of finished segments for resuming.";
+    }
+
+    [RelayCommand]
+    private void DeleteUnfinishedJobs()
+    {
+        if (_main.Upscale.IsRunning) { _main.Status = "Stop the queue first."; return; }
+        foreach (var d in Directory.GetDirectories(_main.Settings.ResolveTemp(), "video-*"))
+            try { Directory.Delete(d, true); } catch { }
+        RefreshJobs();
+        _main.Status = "Deleted the unfinished video jobs; those files start from the beginning next time.";
     }
 
     [ObservableProperty] private string _tempDirectory;
@@ -41,6 +66,7 @@ public partial class SettingsViewModel : ObservableObject
         s.TempDirectory = TempDirectory.Trim();
         s.GitHubToken = GitHubToken.Trim();
         s.CheckToolUpdatesOnStart = CheckToolUpdatesOnStart;
+        s.ResumeQueueOnStart = ResumeQueueOnStart;
         s.Save();
         OnPropertyChanged(nameof(TempInUse));
         _main.Status = "Settings saved. A new GitHub token is used after a restart.";

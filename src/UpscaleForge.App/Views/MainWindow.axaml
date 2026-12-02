@@ -35,6 +35,9 @@
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                     <Button Classes="accent" Content="Add files…" Command="{Binding AddFilesCommand}" />
                     <Button Content="Add folder…" Command="{Binding AddFolderCommand}" />
+                    <Button Content="▲" Command="{Binding MoveUpCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="Move up" />
+                    <Button Content="▼" Command="{Binding MoveDownCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="Move down" />
+                    <Button Content="Redo" Command="{Binding RetrySelectedCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="Set the selected file back to Waiting" />
                     <Button Content="Remove" Command="{Binding RemoveSelectedCommand}" IsEnabled="{Binding HasSelection}" />
                     <Button Content="Clear finished" Command="{Binding ClearFinishedCommand}" />
                     <Button Content="Clear all" Command="{Binding ClearAllCommand}" />
@@ -69,6 +72,24 @@
             <ScrollViewer Grid.Column="1" Margin="0,0,0,10">
               <StackPanel>
                 <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="PRESET" Classes="h" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <ComboBox ItemsSource="{Binding PresetList}" SelectedItem="{Binding SelectedPreset}" HorizontalAlignment="Stretch"
+                                PlaceholderText="(custom settings)" />
+                      <Button Grid.Column="1" Classes="accent" Content="Apply" Command="{Binding ApplyPresetCommand}" Margin="6,0,0,0"
+                              IsEnabled="{Binding !ApplyingPreset}" />
+                    </Grid>
+                    <TextBlock Text="{Binding PresetDescription}" Classes="dim" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                      <TextBox Text="{Binding NewPresetName}" Watermark="Save current settings as…" />
+                      <Button Grid.Column="1" Content="Save" Command="{Binding SavePresetCommand}" Margin="6,0,0,0" />
+                      <Button Grid.Column="2" Content="Delete" Command="{Binding DeletePresetCommand}" Margin="6,0,0,0" IsEnabled="{Binding CanDeletePreset}" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsEnabled="{Binding UpscaleControlsEnabled}">
                   <StackPanel Spacing="8">
                     <TextBlock Text="ENGINE" Classes="h" />
                     <Grid ColumnDefinitions="110,*">
@@ -108,10 +129,46 @@
                     </Grid>
                     <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" IsVisible="{Binding IsNcnn}" />
                     <CheckBox Content="Half precision (fp16, about 2x faster; ignored by models that need fp32)" IsChecked="{Binding Fp16}" IsVisible="{Binding IsTorch}" />
-                    <TextBlock Text="{Binding EngineWarning}" Foreground="OrangeRed" TextWrapping="Wrap"
-                               IsVisible="{Binding EngineWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                   </StackPanel>
                 </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="FRAME INTERPOLATION" Classes="h" VerticalAlignment="Center" />
+                      <ToggleSwitch Grid.Column="1" IsChecked="{Binding InterpEnabled}" OnContent="On" OffContent="Off" />
+                    </Grid>
+                    <StackPanel Spacing="8" IsVisible="{Binding InterpEnabled}">
+                      <Grid ColumnDefinitions="110,*">
+                        <TextBlock Text="Engine" Classes="label" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding Interpolators}" SelectedItem="{Binding SelectedInterpolator}" />
+                      </Grid>
+                      <Grid ColumnDefinitions="110,*">
+                        <TextBlock Text="Model" Classes="label" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding InterpModels}" SelectedItem="{Binding SelectedInterpModel}" />
+                      </Grid>
+                      <Grid ColumnDefinitions="110,*">
+                        <TextBlock Text="Frame rate" Classes="label" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding Multipliers}" SelectedItem="{Binding SelectedMultiplier}">
+                          <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="x:Int32">
+                              <TextBlock Text="{Binding StringFormat='{}{0}x'}" />
+                            </DataTemplate>
+                          </ComboBox.ItemTemplate>
+                        </ComboBox>
+                      </Grid>
+                      <Grid ColumnDefinitions="110,*">
+                        <TextBlock Text="Device" Classes="label" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding InterpGpuOptions}" SelectedItem="{Binding SelectedInterpGpu}" />
+                      </Grid>
+                      <CheckBox Content="Interpolate only (no upscaling)" IsChecked="{Binding SkipUpscale}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding InterpNote}" Classes="dim" TextWrapping="Wrap" />
+                  </StackPanel>
+                </Border>
+
+                <TextBlock Text="{Binding EngineWarning}" Foreground="OrangeRed" TextWrapping="Wrap" Margin="4,0,4,10"
+                           IsVisible="{Binding EngineWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
                 <Border Classes="card">
                   <StackPanel Spacing="8">
@@ -367,6 +424,11 @@
                 </Grid>
                 <TextBlock Classes="dim" Text="{Binding TempInUse, StringFormat='In use: {0}. Video jobs keep their finished chunks here so a stopped job resumes; put it on a fast SSD with room for two chunks of frames.'}" />
                 <CheckBox Content="Check for tool updates at start-up" IsChecked="{Binding CheckToolUpdatesOnStart}" />
+                <CheckBox Content="Resume the saved queue when the app opens (after quitting or a crash)" IsChecked="{Binding ResumeQueueOnStart}" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="dim" Text="{Binding JobsSummary}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" Content="Delete unfinished jobs" Command="{Binding DeleteUnfinishedJobsCommand}" />
+                </Grid>
                 <Grid ColumnDefinitions="200,*">
                   <TextBlock Text="GitHub token (optional)" Classes="label" />
                   <TextBox Grid.Column="1" Text="{Binding GitHubToken}" PasswordChar="•" Watermark="raises the update-check limit from 60 to 5000 per hour" />

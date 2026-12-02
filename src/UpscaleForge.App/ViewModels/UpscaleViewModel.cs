@@ -49,7 +49,16 @@ public partial class UpscaleViewModel : ObservableObject
         _sendToVidz = _output.SendToVidz;
         _outputDirectory = main.Settings.DefaultOutputDirectory;
         RebuildEngineOptions();
-        Items.CollectionChanged += (_, _) => RefreshCounts();
+        LoadInterpolation();
+        LoadPresets();
+        Items.CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is not null) foreach (QueueItemViewModel i in e.NewItems) WatchItem(i);
+            RefreshCounts();
+            SaveQueue();
+        };
+        RestoreQueue();
+        RefreshCounts();
     }
 
     // ------------------------------------------------------------------ file queue
@@ -77,8 +86,10 @@ public partial class UpscaleViewModel : ObservableObject
     public void AddPaths(IEnumerable<string> paths)
     {
         int added = 0;
-        foreach (var p in paths)
+        foreach (var raw in paths)
         {
+            // Store full paths: the queue is saved and restored, and command-line paths may be relative.
+            var p = Path.GetFullPath(raw);
             IEnumerable<string> files = Directory.Exists(p)
                 ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories).Where(MediaProbe.IsSupported).OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                 : File.Exists(p) && MediaProbe.IsSupported(p) ? [p] : [];
@@ -264,6 +275,14 @@ public partial class UpscaleViewModel : ObservableObject
 
     public void RefreshEngineWarning()
     {
+        var interp = _main.Settings.Interpolation;
+        var ii = InterpolationCatalog.Get(interp.Engine);
+        if (interp.Enabled && ToolManager.PathOf(ii.ToolId) is null)
+        {
+            EngineWarning = $"{ii.Name} (frame interpolation) is not installed yet. Open the Tools tab and click Install.";
+            return;
+        }
+        if (interp is { Enabled: true, SkipUpscale: true }) { EngineWarning = ""; return; }
         var info = EngineCatalog.Get(_engine.Engine);
         EngineWarning = ToolManager.PathOf(info.ToolId) is null
             ? info.IsTorch ? "Python + PyTorch is not installed yet. Open the Tools tab and click Install."
@@ -414,6 +433,7 @@ public partial class UpscaleViewModel : ObservableObject
         {
             Engine = Json.Clone(_engine),
             Output = Json.Clone(_output),
+            Interpolation = Json.Clone(_main.Settings.Interpolation),
             TempRoot = _main.Settings.ResolveTemp(),
             OutputDirectory = _main.Settings.DefaultOutputDirectory,
             Log = AppendLog,

@@ -1,6 +1,6 @@
 namespace UpscaleForge.Core.Tools;
 
-public enum ToolCategory { Support, Engine, Python }
+public enum ToolCategory { Support, Engine, Interpolation, Python }
 
 public enum ToolSourceKind
 {
@@ -36,6 +36,9 @@ public sealed class ToolDefinition
 
     /// <summary>How many releases to scan for a matching asset (Real-ESRGAN's newest release has no binaries).</summary>
     public int ReleaseScanDepth { get; init; } = 6;
+
+    /// <summary>Releases known to be broken on Apple Silicon; the newest release not listed here is used.</summary>
+    public HashSet<string> ExcludeTags { get; init; } = [];
 }
 
 /// <summary>
@@ -49,6 +52,11 @@ public static class ToolCatalog
     public const string RealCugan = "realcugan";
     public const string Waifu2x = "waifu2x";
     public const string Python = "python";
+    public const string RealSr = "realsr";
+    public const string Srmd = "srmd";
+    public const string Rife = "rife";
+    public const string Cain = "cain";
+    public const string Dain = "dain";
 
     public static IReadOnlyList<ToolDefinition> All { get; } =
     [
@@ -82,6 +90,47 @@ public static class ToolCatalog
             Assets = [@"^waifu2x-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
             Homepage = "https://github.com/nihui/waifu2x-ncnn-vulkan",
             Notes = "Models: cunet, upconv_7 anime, upconv_7 photo.",
+        },
+        new()
+        {
+            Id = RealSr, Name = "RealSR (ncnn-vulkan)", Category = ToolCategory.Engine,
+            Folder = "realsr-ncnn-vulkan", Executable = "realsr-ncnn-vulkan", Repo = "nihui/realsr-ncnn-vulkan",
+            Assets = [@"^realsr-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Homepage = "https://github.com/nihui/realsr-ncnn-vulkan",
+            Notes = "4x upscaler for real-world photos (DF2K, DF2K_JPEG for JPEG artefacts).",
+        },
+        new()
+        {
+            Id = Srmd, Name = "SRMD (ncnn-vulkan)", Category = ToolCategory.Engine,
+            Folder = "srmd-ncnn-vulkan", Executable = "srmd-ncnn-vulkan", Repo = "nihui/srmd-ncnn-vulkan",
+            Assets = [@"^srmd-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Homepage = "https://github.com/nihui/srmd-ncnn-vulkan",
+            Notes = "2x-4x upscaler with 11 denoise levels, for noisy or blurry sources.",
+        },
+        new()
+        {
+            Id = Rife, Name = "RIFE (ncnn-vulkan)", Category = ToolCategory.Interpolation,
+            Folder = "rife-ncnn-vulkan", Executable = "rife-ncnn-vulkan", Repo = "nihui/rife-ncnn-vulkan",
+            Assets = [@"^rife-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Homepage = "https://github.com/nihui/rife-ncnn-vulkan",
+            Notes = "Frame interpolation (2x-4x frame rate). Fast; v4 / v4.6 models allow any multiplier.",
+        },
+        new()
+        {
+            Id = Cain, Name = "CAIN (ncnn-vulkan)", Category = ToolCategory.Interpolation, Optional = true,
+            Folder = "cain-ncnn-vulkan", Executable = "cain-ncnn-vulkan", Repo = "nihui/cain-ncnn-vulkan",
+            Assets = [@"^cain-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Homepage = "https://github.com/nihui/cain-ncnn-vulkan",
+            Notes = "Frame interpolation, 2x only.",
+        },
+        new()
+        {
+            // 20220728 crashes (segmentation fault) on Apple GPUs through MoltenVK; 20210210 works.
+            Id = Dain, Name = "DAIN (ncnn-vulkan)", Category = ToolCategory.Interpolation, Optional = true,
+            Folder = "dain-ncnn-vulkan", Executable = "dain-ncnn-vulkan", Repo = "nihui/dain-ncnn-vulkan",
+            Assets = [@"^dain-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"], ExcludeTags = ["20220728"],
+            Homepage = "https://github.com/nihui/dain-ncnn-vulkan",
+            Notes = "Depth-aware frame interpolation: slow, sometimes cleaner on large motion. Uses the 2021 build (the 2022 one crashes on Apple GPUs).",
         },
         new()
         {

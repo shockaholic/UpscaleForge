@@ -20,6 +20,13 @@ public sealed class AppSettings
     /// <summary>Last used engine and output settings, restored at start-up.</summary>
     public EngineSettings Engine { get; set; } = new();
     public OutputSettings Output { get; set; } = new();
+    public InterpolationSettings Interpolation { get; set; } = new();
+
+    /// <summary>Start the saved queue automatically when the app opens (after a quit or crash).</summary>
+    public bool ResumeQueueOnStart { get; set; }
+
+    /// <summary>Name of the last applied preset (shown on the Upscale tab).</summary>
+    public string Preset { get; set; } = "";
 
     public string ResolveTemp() =>
         string.IsNullOrWhiteSpace(TempDirectory) ? AppPaths.DefaultTemp : AppPaths.Ensure(TempDirectory);

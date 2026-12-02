@@ -4,9 +4,10 @@ AI image and video upscaler for Apple Silicon Macs (M-series), modeled on
 [Waifu2x-Extension-GUI](https://github.com/AaronFeng753/Waifu2x-Extension-GUI). C# / .NET 10 + Avalonia,
 same structure and CI as [Vidz](https://github.com/shockaholic/Vidz).
 
-> Status: **step 2 of 4**. Image and video upscaling with Real-ESRGAN, Real-CUGAN, waifu2x and any OpenModelDB
-> model through PyTorch on the Apple GPU; output to ProRes / FFV1 / lossless HEVC with audio, subtitles and
-> chapters copied. See the roadmap below.
+> Status: **step 3 of 4**. Image and video upscaling with Real-ESRGAN, Real-CUGAN, waifu2x, RealSR, SRMD and any
+> OpenModelDB model through PyTorch on the Apple GPU; RIFE / CAIN / DAIN frame interpolation; presets, a batch
+> queue that survives quitting; output to ProRes / FFV1 / lossless HEVC with audio, subtitles and chapters copied.
+> See the roadmap below.
 
 ## Download
 
@@ -25,8 +26,14 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
 
 - **Files**: drop images, videos or whole folders (or use *Add files… / Add folder…*). Each file shows its type,
   resolution / frame rate / tracks, status and progress.
+- **Preset**: ready-made settings (anime, live action, old/noisy video, frame rate only, photos), filtered and
+  tuned for the Mac's unified memory: transformer models get smaller tiles on 32 GB Macs, and the heaviest
+  (DRCT-L) is only offered from 64 GB. Presets that use an OpenModelDB model download it on *Apply*.
+  *Save current settings as…* adds your own (`Settings/presets.json`).
 - **Engine**: engine, model, scale, denoise, device, tile size, TTA. Only combinations the engine ships model
   files for are offered.
+- **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
+  the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Output**: output folder (default: next to the source), image format (PNG / WebP / JPEG), video codec and container.
 - **Progress and log**: current file and stage with fps and ETA, file and queue progress, full log
   (also saved to `~/Library/Application Support/UpscaleForge/Logs`).
@@ -37,7 +44,10 @@ loaded once by spandrel to read the architecture and scale. **Use for upscaling*
 tab. *Add files…* takes `.pth` / `.safetensors` files you already have. Models only offered on Mega, OneDrive,
 Mediafire etc. are marked *Browser only*: open the download page, then add the file.
 
-**Stop** keeps finished video chunks: pressing **Start** again resumes from the next chunk.
+**Stop** keeps finished video chunks: pressing **Start** again resumes from the next chunk. The queue (order,
+states, outputs) is saved in `Settings/queue.json` after every change, so it comes back after quitting or a crash;
+a video that was running comes back as *Stopped* and resumes where it was. ▲ / ▼ reorder, *Redo* runs a finished
+or failed file again. Settings has *Resume the saved queue when the app opens* and *Delete unfinished jobs*.
 **Send to Vidz** opens a finished video in Vidz (if `/Applications/Vidz.app` exists) for the x265 / AV1 encode.
 
 ### Engines
@@ -47,10 +57,27 @@ Mediafire etc. are marked *Browser only*: open the download page, then add the f
 | Real-ESRGAN (ncnn-vulkan) | realesr-animevideov3, realesrgan-x4plus, realesrgan-x4plus-anime | 2-4 / 4 / 4 | – | GPU |
 | Real-CUGAN (ncnn-vulkan) | se, pro, nose | 2-4 / 2-3 / 2 | conservative, none, 1x-3x | GPU or CPU |
 | waifu2x (ncnn-vulkan) | cunet, upconv_7 anime, upconv_7 photo | 1-8 / 2-8 / 2-8 | none, 0-3 | GPU |
+| RealSR (ncnn-vulkan) | DF2K_JPEG, DF2K | 4 | – | GPU or CPU |
+| SRMD (ncnn-vulkan) | srmd | 2-4 | none, 0-10 | GPU |
 | PyTorch ([spandrel](https://github.com/chaiNNer-org/spandrel)) | any RGB model from OpenModelDB or your own files | the model's own | built into the model | GPU (MPS) or CPU |
 
 The ncnn engines are universal macOS builds; Vulkan runs on Metal through MoltenVK, so they use the Apple GPU.
-The current waifu2x macOS build exits without output in CPU mode, so CPU is only offered for Real-CUGAN and PyTorch.
+The current waifu2x and SRMD macOS builds have no working CPU mode, so CPU is only offered for Real-CUGAN, RealSR,
+RIFE and PyTorch. [Anime4KCPP](https://github.com/TianZerL/Anime4KCPP) only publishes Windows builds, so it is not
+included yet.
+
+### Frame interpolation
+
+| Engine (ncnn-vulkan) | Models | Multiplier | Device |
+|---|---|---|---|
+| [RIFE](https://github.com/nihui/rife-ncnn-vulkan) | v4.6 (default), v4, anime, v3.1, v2.4, v2.3, UHD, HD | v4.x: 2, 3, 4, 6, 8; others 2 | GPU or CPU |
+| [CAIN](https://github.com/nihui/cain-ncnn-vulkan) (optional) | cain | 2 | GPU |
+| [DAIN](https://github.com/nihui/dain-ncnn-vulkan) (optional) | best | 2, 3, 4, 6, 8 | GPU |
+
+Interpolation runs per chunk, after upscaling: each chunk also carries the next chunk's first frame so motion is
+interpolated across chunk boundaries, and output frame *k × multiplier* is exactly source frame *k*. The output
+frame rate is exact (24000/1001 × 2 = 48000/1001). RIFE uses its UHD mode for output 2560 pixels wide and up.
+The newest DAIN release (20220728) crashes on MoltenVK, so the installer takes 20210210.
 
 **PyTorch engine.** spandrel detects the architecture from the weights, so ESRGAN, Compact, SPAN, DAT, HAT,
 SwinIR, OmniSR, (Real)PLKSR, ATD, DRCT, RGT, MoSR, DITN, CRAFT, Real-CUGAN and more all load. 619 of the 672
@@ -75,7 +102,7 @@ FFmpeg decode ──raw RGB in memory──▶ uncompressed PNG frames (chunk N+
    segments joined + audio, subtitles, chapters, attachments, metadata copied from the source
 ```
 
-- **PyTorch** needs no frame files: one FFmpeg decoder pipes 16-bit RGB into one long-running worker, whose output
+- **PyTorch** without interpolation needs no frame files: one FFmpeg decoder pipes 16-bit RGB into one long-running worker, whose output
   goes straight into the FFmpeg encoder of the current segment. A new segment starts every ~10 seconds of video,
   which is the resume granularity. The lossless RGB codecs store PyTorch output as 10-bit RGB.
 - The ncnn engines only read image files, so frames go through chunk folders. The three stages overlap, and at
@@ -103,7 +130,7 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.1.0 out      # UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.3.0 out      # UpscaleForge.app + zip
 ```
 
 ### Tests
@@ -115,13 +142,16 @@ tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --install
 tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --getmodel 2x-DigitalFlim-SuperUltraCompact
 sh testmedia/make-clips.sh "$HOME/Library/Application Support/UpscaleForge/Tools" testmedia/clips
 sh testmedia/run-tests.sh gpu     # every engine on the Mac's GPU
-sh testmedia/run-tests.sh cpu     # what CI runs: Real-CUGAN and PyTorch on the CPU
+sh testmedia/run-tests.sh cpu     # what CI runs: Real-CUGAN, RealSR, RIFE and PyTorch on the CPU
 ```
 
 `run-tests.sh` checks each output's resolution, frame count, audio, subtitles and chapters, and runs a
-stop-and-resume job for each pipeline (ncnn chunks and PyTorch streaming), then checks that frames on both sides
+stop-and-resume job for each pipeline (ncnn chunks, PyTorch streaming and RIFE interpolation), then checks that frames on both sides
 of a segment boundary and after the resume point line up with the source frame for frame.
-Other harness commands: `--omdb` (catalog summary), `--models` (inspect the Models folder), `--probe <file>`.
+Other harness commands: `--omdb` (catalog summary), `--models` (inspect the Models folder), `--presets`,
+`--probe <file>`; `--upscale <file> preset="Photos · fast"` applies a preset.
+`UPSCALEFORGE_SCREENSHOT=/tmp/shot` renders every tab to PNGs and quits (`UPSCALEFORGE_AUTOSTART=1` runs the
+saved queue first).
 
 GitHub's macOS runners have no usable GPU, so CI (`.github/workflows/macos.yml`) runs the CPU matrix, builds the
 app bundle, smoke-launches it and attaches the zip to tagged releases. Run the GPU matrix on a real Mac.
@@ -131,5 +161,6 @@ app bundle, smoke-launches it and attaches the zip to tagged releases. Run the G
 1. ✅ App, Tools tab, CI. Real-ESRGAN, Real-CUGAN, waifu2x for images and video; ProRes / FFV1 / lossless HEVC with audio copied.
 2. ✅ PyTorch backend on the Mac GPU (MPS) with spandrel, private Python from python-build-standalone,
    OpenModelDB model browser, in-memory streaming video pipeline.
-3. RIFE / CAIN / DAIN interpolation, RealSR, SRMD, Anime4KCPP, persistent batch queue, presets by unified memory size.
+3. ✅ RIFE / CAIN / DAIN interpolation, RealSR, SRMD, persistent batch queue, presets by unified memory size.
+   (Anime4KCPP has no macOS release; it would need building from source.)
 4. SeedVR2, FlashVSR and SUPIR in the app's own Python (no ComfyUI); large variants offered only with enough memory.

@@ -12,6 +12,8 @@ public sealed class UpscaleContext
 {
     public required EngineSettings Engine { get; init; }
     public required OutputSettings Output { get; init; }
+    /// <summary>Frame interpolation for videos; null or disabled = none.</summary>
+    public InterpolationSettings? Interpolation { get; init; }
     public required string TempRoot { get; init; }
     /// <summary>Output folder; empty = next to the source.</summary>
     public string OutputDirectory { get; init; } = "";
@@ -27,6 +29,26 @@ public static class Upscaler
         // Tools run with their own folder as the working directory, so every path must be absolute.
         input = Path.GetFullPath(input);
         if (!File.Exists(input)) throw new FileNotFoundException("Source file not found: " + input);
+        var kind = MediaProbe.KindOf(input);
+        var interp = kind == MediaKind.Video && ctx.Interpolation is { Enabled: true } ip ? ip : null;
+        if (interp is not null)
+        {
+            InterpolationCatalog.Normalize(interp);
+            var ii = InterpolationCatalog.Get(interp.Engine);
+            if (ToolManager.PathOf(ii.ToolId) is null)
+                throw new InvalidOperationException($"{ii.Name} is not installed. Install it in the Tools tab.");
+        }
+        if (kind == MediaKind.Image && ctx.Interpolation is { Enabled: true, SkipUpscale: true })
+            throw new NotSupportedException("Interpolation only (no upscaling) applies to videos; images are skipped.");
+        if (interp is { SkipUpscale: true })
+        {
+            ToolManager.Require(ToolCatalog.FFmpeg);
+            var outOnly = OutputPath(input, ctx.OutputDirectory, InterpolationCatalog.Tag(interp), ctx.Output.VideoExtension);
+            ctx.Log($"{Path.GetFileName(input)} -> {outOnly}");
+            ctx.Log($"Interpolation only: {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model}, {interp.Multiplier}x frame rate");
+            return await VideoUpscaler.RunAsync(input, outOnly, ctx, ct);
+        }
+
         EngineCatalog.Normalize(ctx.Engine);
         var engine = EngineCatalog.Get(ctx.Engine.Engine);
         ToolManager.Require(ToolCatalog.FFmpeg);
@@ -48,9 +70,9 @@ public static class Upscaler
             ctx.Engine.Scale = torch.Scale;
         }
 
-        var kind = MediaProbe.KindOf(input);
         var ext = kind == MediaKind.Image ? ctx.Output.ImageExtension : ctx.Output.VideoExtension;
-        var output = OutputPath(input, ctx.OutputDirectory, EngineCatalog.Tag(ctx.Engine), ext);
+        var tag = EngineCatalog.Tag(ctx.Engine) + (interp is null ? "" : "_" + InterpolationCatalog.Tag(interp));
+        var output = OutputPath(input, ctx.OutputDirectory, tag, ext);
         ctx.Log($"{Path.GetFileName(input)} -> {output}");
         if (torch is not null)
             ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model} ({torch.Architecture}, x{torch.Scale}), " +

@@ -29,17 +29,25 @@ public sealed class VideoJobState
 /// </summary>
 public static class VideoUpscaler
 {
-    sealed record Chunk(int Index, string Dir, int Frames);
+    /// <summary>
+    /// <paramref name="Frames"/> source frames; with interpolation the folder also holds the next chunk's first frame
+    /// (<paramref name="Lookahead"/>), so the frames between the two chunks can be generated.
+    /// </summary>
+    sealed record Chunk(int Index, string Dir, int Frames, bool Lookahead);
 
     public static async Task<string> RunAsync(string input, string output, UpscaleContext ctx, CancellationToken ct)
     {
         var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
         var src = await MediaProbe.ProbeAsync(input, ct);
         if (src.Width <= 0 || src.Height <= 0) throw new InvalidOperationException("No video stream found.");
-        int scale = ctx.Engine.Scale;
+        var interp = ctx.Interpolation is { Enabled: true } i ? i : null;
+        bool upscale = interp?.SkipUpscale != true;
+        int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
-        ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH} {VideoCodecs.Label(ctx.Output.VideoCodec)}");
-        bool torch = ctx.Engine.Engine == EngineKind.PyTorch;
+        ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH} {VideoCodecs.Label(ctx.Output.VideoCodec)}" +
+                (interp is null ? "" : $", {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model} {interp.Multiplier}x frame rate " +
+                                       $"({src.Fps:0.###} -> {src.Fps * interp.Multiplier:0.###} fps)"));
+        bool torch = upscale && ctx.Engine.Engine == EngineKind.PyTorch;
         if (src.IsHdr)
             ctx.Log(torch
                 ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
@@ -66,6 +74,7 @@ public static class VideoUpscaler
         ctx.Log(torch
             ? $"Streaming in memory; a resume point every {state.ChunkFrames} frames (about {chunksEstimate} segments). Work folder: {work}"
             : $"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
+        if (torch && interp is not null) ctx.Log("Interpolation needs image files, so PyTorch output goes through chunk folders.");
 
         var started = DateTime.UtcNow;
         long framesAtStart = state.FramesDone;
@@ -79,7 +88,7 @@ public static class VideoUpscaler
             ctx.Progress?.Report(new(f, $"{stage} ({frames}/{total} frames{speed}{eta})"));
         }
 
-        if (torch) await StreamAsync(ffmpeg, input, src, state, statePath, work, ctx, Report, ct);
+        if (torch && interp is null) await StreamAsync(ffmpeg, input, src, state, statePath, work, ctx, Report, ct);
         else await ChunkedAsync(ffmpeg, input, src, state, statePath, work, chunksEstimate, ctx, Report, ct);
 
         if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
@@ -115,8 +124,18 @@ public static class VideoUpscaler
             {
                 await foreach (var chunk in toUpscale.Reader.ReadAllAsync(token))
                 {
-                    Report($"Upscaling chunk {chunk.Index + 1}/{Math.Max(chunksEstimate, chunk.Index + 1)}");
-                    await UpscaleChunkAsync(chunk, ctx, token);
+                    var of = $"{chunk.Index + 1}/{Math.Max(chunksEstimate, chunk.Index + 1)}";
+                    if (ctx.Interpolation is not { Enabled: true, SkipUpscale: true })
+                    {
+                        Report($"Upscaling chunk {of}");
+                        await UpscaleChunkAsync(chunk, ctx, token);
+                    }
+                    else Directory.Move(Path.Combine(chunk.Dir, "in"), Path.Combine(chunk.Dir, "out"));
+                    if (ctx.Interpolation is { Enabled: true } ip)
+                    {
+                        Report($"Interpolating chunk {of}");
+                        await InterpolateChunkAsync(chunk, ip, ip.SkipUpscale ? src.Width : src.Width * ctx.Engine.Scale, ctx, token);
+                    }
                     await toEncode.Writer.WriteAsync(chunk, token);
                 }
                 toEncode.Writer.Complete();
@@ -159,6 +178,7 @@ public static class VideoUpscaler
     {
         var fi = new FileInfo(input);
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
+        if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16].ToLowerInvariant();
         var stem = new string(Path.GetFileNameWithoutExtension(input).Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').Take(40).ToArray());
         return $"{stem}-{hash}";
@@ -191,6 +211,8 @@ public static class VideoUpscaler
             int frameBytes = src.Width * src.Height * 3;
             var png = new PngWriter(src.Width, src.Height);
             var frame = new byte[frameBytes];
+            bool lookahead = ctx.Interpolation?.Enabled == true;
+            byte[]? carry = null;   // the lookahead frame of the previous chunk = this chunk's first frame
             int index = state.Completed;
             bool eof = false;
             while (!eof)
@@ -198,6 +220,11 @@ public static class VideoUpscaler
                 var dir = Path.Combine(work, $"chunk-{index:D5}");
                 var inDir = AppPaths.Ensure(Path.Combine(dir, "in"));
                 int n = 0;
+                if (carry is not null)
+                {
+                    await png.WriteAsync(Path.Combine(inDir, $"f{++n:D8}.png"), carry, ct);
+                    carry = null;
+                }
                 while (n < state.ChunkFrames)
                 {
                     int read = await ReadFrameAsync(stdout, frame, ct);
@@ -205,8 +232,19 @@ public static class VideoUpscaler
                     n++;
                     await png.WriteAsync(Path.Combine(inDir, $"f{n:D8}.png"), frame, ct);
                 }
+                bool look = false;
+                if (lookahead && !eof && n > 0)
+                {
+                    if (await ReadFrameAsync(stdout, frame, ct) == frameBytes)
+                    {
+                        await png.WriteAsync(Path.Combine(inDir, $"f{n + 1:D8}.png"), frame, ct);
+                        carry = (byte[])frame.Clone();
+                        look = true;
+                    }
+                    else eof = true;
+                }
                 if (n == 0) { Directory.Delete(dir, true); break; }
-                await writer.WriteAsync(new Chunk(index, dir, n), ct);
+                await writer.WriteAsync(new Chunk(index, dir, n, look), ct);
                 index++;
             }
             await proc.WaitForExitAsync(CancellationToken.None);
@@ -346,23 +384,89 @@ public static class VideoUpscaler
     {
         var inDir = Path.Combine(chunk.Dir, "in");
         var outDir = AppPaths.Ensure(Path.Combine(chunk.Dir, "out"));
+        if (ctx.Engine.Engine == EngineKind.PyTorch)
+        {
+            await TorchChunkAsync(chunk, inDir, outDir, ctx, ct);
+            return;
+        }
         var spec = EngineCatalog.BuildCommand(ctx.Engine, inDir, outDir, "png");
         if (chunk.Index == 0 || chunk.Index % 50 == 0) ctx.Log(spec.CommandLine);
         await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct);
+        int want = chunk.Frames + (chunk.Lookahead ? 1 : 0);
         int got = Directory.GetFiles(outDir, "*.png").Length;
-        if (got != chunk.Frames)
-            throw new InvalidOperationException($"{EngineCatalog.Get(ctx.Engine.Engine).Name} wrote {got} of {chunk.Frames} frames for chunk {chunk.Index + 1}.");
+        if (got != want)
+            throw new InvalidOperationException($"{EngineCatalog.Get(ctx.Engine.Engine).Name} wrote {got} of {want} frames for chunk {chunk.Index + 1}.");
         Directory.Delete(inDir, true);
+    }
+
+    /// <summary>PyTorch on a chunk folder (used with interpolation): FFmpeg reads the PNGs, pipes them through the worker and writes PNGs.</summary>
+    static async Task TorchChunkAsync(Chunk chunk, string inDir, string outDir, UpscaleContext ctx, CancellationToken ct)
+    {
+        var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
+        var first = Directory.GetFiles(inDir, "*.png").Order(StringComparer.Ordinal).First();
+        var info = await MediaProbe.ProbeAsync(first, ct);
+        int s = ctx.Engine.Scale, w = info.Width, h = info.Height;
+        var dec = new ProcessSpec
+        {
+            FileName = ffmpeg,
+            Args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-framerate", "1", "-start_number", "1",
+                "-i", Path.Combine(inDir, "f%08d.png"), "-f", "rawvideo", "-pix_fmt", "rgb48le", "pipe:1"],
+        };
+        var enc = new ProcessSpec
+        {
+            FileName = ffmpeg,
+            Args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb48le",
+                "-s", $"{w * s}x{h * s}", "-framerate", "1", "-i", "pipe:0", "-sws_flags", "accurate_rnd",
+                "-pix_fmt", "rgb24", "-compression_level", "1", "-start_number", "1", Path.Combine(outDir, "f%08d.png")],
+        };
+        var wk = TorchWorker.StreamSpec(ctx.Engine, w, h);
+        if (chunk.Index == 0) ctx.Log(wk.CommandLine);
+        using var e = PipedProcess.Start(enc, "FFmpeg (write frames)");
+        using var p = PipedProcess.Start(wk, "PyTorch worker", onLine: l => { if (l.StartsWith("NOTE") || l.StartsWith("WARNING")) ctx.Log(l); });
+        using var d = PipedProcess.Start(dec, "FFmpeg (read frames)", stdin: false);
+        using var reg = ct.Register(() => { d.Kill(); p.Kill(); e.Kill(); });
+        await Task.WhenAll(PipedProcess.PumpAsync(d, p, ct), PipedProcess.PumpAsync(p, e, ct));
+        ct.ThrowIfCancellationRequested();
+        await p.WaitAsync(ctx.Log);
+        await d.WaitAsync(ctx.Log);
+        await e.WaitAsync(ctx.Log);
+        int want = chunk.Frames + (chunk.Lookahead ? 1 : 0);
+        int got = Directory.GetFiles(outDir, "*.png").Length;
+        if (got != want) throw new InvalidOperationException($"PyTorch wrote {got} of {want} frames for chunk {chunk.Index + 1}.");
+        Directory.Delete(inDir, true);
+    }
+
+    /// <summary>
+    /// out/ (the chunk's frames plus the lookahead frame) -> interp/ with multiplier x as many frames. With a lookahead
+    /// the frames from the lookahead on belong to the next chunk and are dropped; the last chunk keeps its tail
+    /// (the tools repeat the final frame), so the output has exactly multiplier x the source's frames.
+    /// </summary>
+    static async Task InterpolateChunkAsync(Chunk chunk, InterpolationSettings ip, int width, UpscaleContext ctx, CancellationToken ct)
+    {
+        var outDir = Path.Combine(chunk.Dir, "out");
+        var interpDir = AppPaths.Ensure(Path.Combine(chunk.Dir, "interp"));
+        int inputs = chunk.Frames + (chunk.Lookahead ? 1 : 0);
+        var spec = InterpolationCatalog.BuildCommand(ip, outDir, interpDir, inputs, uhd: width >= 2560);
+        if (chunk.Index == 0 || chunk.Index % 50 == 0) ctx.Log(spec.CommandLine);
+        await Upscaler.RunToolAsync(spec, InterpolationCatalog.Get(ip.Engine).Name, ctx.Log, ct);
+        int keep = chunk.Frames * ip.Multiplier;
+        var files = Directory.GetFiles(interpDir, "*.png").Order(StringComparer.Ordinal).ToList();
+        if (files.Count != inputs * ip.Multiplier)
+            throw new InvalidOperationException($"{InterpolationCatalog.Get(ip.Engine).Name} wrote {files.Count} of {inputs * ip.Multiplier} frames for chunk {chunk.Index + 1}.");
+        foreach (var extra in files.Skip(keep)) File.Delete(extra);
+        Directory.Delete(outDir, true);
     }
 
     static async Task EncodeChunkAsync(string ffmpeg, Chunk chunk, MediaInfo src, string work, UpscaleContext ctx, CancellationToken ct)
     {
         var seg = SegmentPath(work, chunk.Index, ctx.Output);
         var tmp = seg + ".part" + Path.GetExtension(seg);
+        bool interp = ctx.Interpolation is { Enabled: true };
         var args = new List<string>
         {
             "-hide_banner", "-nostdin", "-loglevel", "error",
-            "-framerate", src.FrameRate, "-start_number", "1", "-i", Path.Combine(chunk.Dir, "out", "f%08d.png"),
+            "-framerate", interp ? InterpolationCatalog.MultiplyRate(src.FrameRate, ctx.Interpolation!.Multiplier) : src.FrameRate,
+            "-start_number", "1", "-i", interp ? Path.Combine(chunk.Dir, "interp", "%08d.png") : Path.Combine(chunk.Dir, "out", "f%08d.png"),
         };
         args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src));
         args.AddRange(["-y", tmp]);
