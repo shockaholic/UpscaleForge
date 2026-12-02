@@ -62,7 +62,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: upscaleforge-macos-logs
           path: |
@@ -83,7 +83,7 @@ jobs:
           sleep 20
           if kill -0 $PID 2>/dev/null; then echo "UpscaleForge is running"; kill $PID; else echo "UpscaleForge exited early"; exit 1; fi
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: UpscaleForge-macos-arm64
           path: ${{ runner.temp }}/app/UpscaleForge-*-macos-arm64.zip
