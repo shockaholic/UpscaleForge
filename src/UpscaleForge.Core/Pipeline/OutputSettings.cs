@@ -54,9 +54,10 @@ public static class VideoCodecs
     public static string OutputMatrix(MediaInfo m) => SourceMatrix(m) == "bt2020" ? "bt2020" : "bt709";
 
     /// <summary>
-    /// Video filter + encoder options for one segment, reading the engine's RGB PNG frames.
+    /// Video filter + encoder options for one segment, reading the engine's RGB frames. With
+    /// <paramref name="highBitDepth"/> (PyTorch's 16-bit output) the lossless RGB codecs store 10 bits per channel.
     /// </summary>
-    public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src)
+    public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src, bool highBitDepth = false)
     {
         var matrix = OutputMatrix(src);
         var tag = matrix == "bt2020" ? "bt2020nc" : "bt709";
@@ -65,7 +66,7 @@ public static class VideoCodecs
         var args = new List<string>();
         if (IsRgb(codec))
         {
-            args.AddRange(["-vf", $"setsar={sar},format=gbrp"]);
+            args.AddRange(["-vf", $"setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}"]);
             args.AddRange(codec == VideoCodec.FFV1
                 ? ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"]
                 : ["-c:v", "libx265", "-preset", "medium", "-x265-params", "lossless=1:log-level=error"]);

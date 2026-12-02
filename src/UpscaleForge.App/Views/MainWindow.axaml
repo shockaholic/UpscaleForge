@@ -76,13 +76,16 @@
                       <ComboBox Grid.Column="1" ItemsSource="{Binding Engines}" SelectedItem="{Binding SelectedEngine}" />
                     </Grid>
                     <TextBlock Text="{Binding EngineDescription}" Classes="dim" />
-                    <Grid ColumnDefinitions="110,*">
+                    <Grid ColumnDefinitions="110,*,Auto">
                       <TextBlock Text="Model" Classes="label" />
-                      <ComboBox Grid.Column="1" ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}"
+                                PlaceholderText="(no models yet)" />
+                      <Button Grid.Column="2" Content="Get models…" Command="{Binding OpenModelsCommand}" Margin="6,0,0,0"
+                              IsVisible="{Binding IsTorch}" />
                     </Grid>
                     <Grid ColumnDefinitions="110,*">
                       <TextBlock Text="Scale" Classes="label" />
-                      <ComboBox Grid.Column="1" ItemsSource="{Binding Scales}" SelectedItem="{Binding SelectedScale}">
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Scales}" SelectedItem="{Binding SelectedScale}" IsEnabled="{Binding IsNcnn}">
                         <ComboBox.ItemTemplate>
                           <DataTemplate x:DataType="x:Int32">
                             <TextBlock Text="{Binding StringFormat='{}{0}x'}" />
@@ -103,7 +106,8 @@
                       <NumericUpDown Grid.Column="1" Value="{Binding TileSize}" Minimum="0" Maximum="2048" Increment="32" FormatString="0" />
                       <TextBlock Grid.Column="2" Text="0 = automatic" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
                     </Grid>
-                    <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" />
+                    <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" IsVisible="{Binding IsNcnn}" />
+                    <CheckBox Content="Half precision (fp16, about 2x faster; ignored by models that need fp32)" IsChecked="{Binding Fp16}" IsVisible="{Binding IsTorch}" />
                     <TextBlock Text="{Binding EngineWarning}" Foreground="OrangeRed" TextWrapping="Wrap"
                                IsVisible="{Binding EngineWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                   </StackPanel>
@@ -181,6 +185,119 @@
                        CaretIndex="{Binding LogText.Length, Mode=OneWay}" />
             </DockPanel>
           </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- ================================================================ MODELS -->
+      <TabItem Header="Models">
+        <Grid DataContext="{Binding ModelsView}" x:DataType="vm:ModelsViewModel" ColumnDefinitions="*,460">
+
+          <!-- OpenModelDB catalog -->
+          <Border Classes="card" Margin="0,0,10,10">
+            <DockPanel>
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                <TextBlock Text="OPENMODELDB" Classes="h" Margin="0" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                  <ProgressBar IsIndeterminate="True" Width="80" IsVisible="{Binding Loading}" />
+                  <Button Content="Refresh catalog" Command="{Binding RefreshCommand}" />
+                </StackPanel>
+              </Grid>
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,90,170,170" Margin="0,0,0,6">
+                <TextBox Text="{Binding Search}" Watermark="Search name, author, description, tags…" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding ScaleFilters}" SelectedItem="{Binding ScaleFilter}" Margin="6,0,0,0" HorizontalAlignment="Stretch" ToolTip.Tip="Scale" />
+                <ComboBox Grid.Column="2" ItemsSource="{Binding ArchFilters}" SelectedItem="{Binding ArchFilter}" Margin="6,0,0,0" HorizontalAlignment="Stretch" ToolTip.Tip="Architecture" />
+                <ComboBox Grid.Column="3" ItemsSource="{Binding TagFilters}" SelectedItem="{Binding TagFilter}" Margin="6,0,0,0" HorizontalAlignment="Stretch" ToolTip.Tip="Tag" />
+              </Grid>
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="16" Margin="2,0,0,6">
+                <CheckBox Content="Only models the PyTorch engine can run" IsChecked="{Binding OnlyRunnable}" />
+                <CheckBox Content="Only in-app downloads (no Mega / OneDrive…)" IsChecked="{Binding OnlyDirect}" />
+              </StackPanel>
+              <TextBlock DockPanel.Dock="Bottom" Text="{Binding CatalogStatus}" Classes="dim" Margin="2,8,0,0" TextWrapping="Wrap" />
+              <ListBox ItemsSource="{Binding Filtered}" SelectedItem="{Binding Selected}" Background="Transparent">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:CatalogItemViewModel">
+                    <Grid ColumnDefinitions="*,120" Margin="0,2">
+                      <StackPanel Spacing="1">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Line}" Classes="dim" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding TagsText}" Classes="dim" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                        <TextBlock Text="{Binding Status}" HorizontalAlignment="Right" FontWeight="SemiBold" />
+                        <ProgressBar Value="{Binding Progress}" Maximum="100" Height="4" MinWidth="0" IsVisible="{Binding Downloading}" />
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
+
+          <Grid Grid.Column="1" RowDefinitions="*,*" Margin="0,0,0,10">
+            <!-- details -->
+            <Border Classes="card" Margin="0,0,0,10">
+              <DockPanel DataContext="{Binding Selected}" x:DataType="vm:CatalogItemViewModel">
+                <TextBlock DockPanel.Dock="Top" Text="DETAILS" Classes="h" />
+                <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+                  <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Foreground="{DynamicResource SystemAccentColor}"
+                             IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  <TextBlock Text="{Binding Unsupported, StringFormat='Not supported: {0}'}" TextWrapping="Wrap" Foreground="OrangeRed"
+                             IsVisible="{Binding Unsupported, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  <TextBlock Text="This file is only on a site that needs a browser. Open the download page, then add the file below with Add files…"
+                             TextWrapping="Wrap" Classes="dim" IsVisible="{Binding BrowserOnly}" />
+                  <ProgressBar Value="{Binding Progress}" Maximum="100" Height="6" IsVisible="{Binding Downloading}" />
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Classes="accent" Content="Download" IsEnabled="{Binding CanDownload}"
+                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).DownloadCommand}" CommandParameter="{Binding}" />
+                    <Button Content="Use for upscaling" IsEnabled="{Binding Installed}"
+                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).UseSelectedCommand}" />
+                    <Button Content="{Binding BrowserOnly, Converter={x:Static vm:Converters.WebButtonLabel}}"
+                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).OpenWebPageCommand}" CommandParameter="{Binding}" />
+                  </StackPanel>
+                </StackPanel>
+                <ScrollViewer>
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="{Binding Name}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Meta}" Classes="dim" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding ArchText}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding TagsText}" Classes="dim" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Model.Description}" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="12.5" />
+                  </StackPanel>
+                </ScrollViewer>
+              </DockPanel>
+            </Border>
+
+            <!-- installed models -->
+            <Border Grid.Row="1" Classes="card">
+              <DockPanel>
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                  <TextBlock Text="INSTALLED" Classes="h" Margin="0" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                    <Button Content="Add files…" Command="{Binding AddModelFilesCommand}" />
+                    <Button Content="Rescan" Command="{Binding RescanCommand}" />
+                  </StackPanel>
+                </Grid>
+                <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+                  <TextBlock Text="{Binding InstalledSummary}" Classes="dim" TextWrapping="Wrap" />
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Classes="accent" Content="Use for upscaling" Command="{Binding UseInstalledCommand}" IsEnabled="{Binding HasInstalledSelection}" />
+                    <Button Content="Show in Finder" Command="{Binding RevealInstalledCommand}" />
+                    <Button Content="Delete" Command="{Binding DeleteInstalledCommand}" IsEnabled="{Binding HasInstalledSelection}" />
+                  </StackPanel>
+                </StackPanel>
+                <ListBox ItemsSource="{Binding Installed}" SelectedItem="{Binding SelectedInstalled}" Background="Transparent">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:LocalModelViewModel">
+                      <StackPanel Spacing="1" Margin="0,1">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Summary}" Classes="dim" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </Border>
+          </Grid>
         </Grid>
       </TabItem>
 

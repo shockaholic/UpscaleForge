@@ -87,6 +87,14 @@ public static class ProcessRunner
         return (p, PumpLines(p.StandardError.BaseStream, onLine));
     }
 
+    /// <summary>Like <see cref="StartBinaryReader"/> but stdin is redirected too (the caller writes binary data to it).</summary>
+    public static (Process process, Task stderr) StartPiped(ProcessSpec spec, Action<string> onLine)
+    {
+        var p = Create(spec, true, true);
+        p.Start();
+        return (p, PumpLines(p.StandardError.BaseStream, onLine));
+    }
+
     static async Task PumpLines(Stream stream, Action<string> onLine)
     {
         var decoder = Encoding.UTF8.GetDecoder();

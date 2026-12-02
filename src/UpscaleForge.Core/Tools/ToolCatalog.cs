@@ -1,6 +1,6 @@
 namespace UpscaleForge.Core.Tools;
 
-public enum ToolCategory { Support, Engine }
+public enum ToolCategory { Support, Engine, Python }
 
 public enum ToolSourceKind
 {
@@ -8,6 +8,8 @@ public enum ToolSourceKind
     GitHubRelease,
     /// <summary>macOS arm64 FFmpeg + ffprobe from ffmpeg.martin-riedl.de (newest release build).</summary>
     MartinRiedlFFmpeg,
+    /// <summary>python-build-standalone CPython with PyTorch + spandrel from PyPI.</summary>
+    PythonTorch,
 }
 
 public sealed class ToolDefinition
@@ -46,6 +48,7 @@ public static class ToolCatalog
     public const string RealEsrgan = "realesrgan";
     public const string RealCugan = "realcugan";
     public const string Waifu2x = "waifu2x";
+    public const string Python = "python";
 
     public static IReadOnlyList<ToolDefinition> All { get; } =
     [
@@ -79,6 +82,13 @@ public static class ToolCatalog
             Assets = [@"^waifu2x-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
             Homepage = "https://github.com/nihui/waifu2x-ncnn-vulkan",
             Notes = "Models: cunet, upconv_7 anime, upconv_7 photo.",
+        },
+        new()
+        {
+            Id = Python, Name = "Python + PyTorch + spandrel", Category = ToolCategory.Python,
+            Folder = "Python", Executable = "python3", Source = ToolSourceKind.PythonTorch,
+            Homepage = "https://github.com/chaiNNer-org/spandrel",
+            Notes = "Private Python 3.13 (python-build-standalone) with PyTorch on the Apple GPU (MPS) and spandrel, which loads OpenModelDB models. About 1 GB.",
         },
     ];
 

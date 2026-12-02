@@ -7,20 +7,32 @@ using UpscaleForge.Core.Tools;
 
 // Command-line harness for CI and local GPU tests.
 //   --selftest                         checks that need no tools
-//   --install                          installs FFmpeg and every engine (prints PASS/FAIL per tool)
+//   --install [id...]                  installs every tool, or only the given ids (prints PASS/FAIL per tool)
 //   --upscale <input> key=value...     runs one file through the real pipeline (prints DONE or FAILED)
-//        engine=RealEsrgan|RealCugan|Waifu2x model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0
+//        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1
+//        (PyTorch: model = a file in the Models folder; the scale comes from the model)
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
-//        stopafter=<seconds>  cancels the job after that long (resume test)
+//        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //   --probe <file>                     prints what the app sees in a file
+//   --getmodel <openmodeldb id...>     downloads models from OpenModelDB into the Models folder (PASS/FAIL each)
+//   --omdb                             catalog summary: how many models the app can download and run
+//   --models                           inspects and lists the Models folder
 
 Console.WriteLine($"Mac: {MacHardware.Summary}");
 Console.WriteLine($"Data folder: {AppPaths.Root}");
 
 if (args.Length > 0 && args[0] == "--selftest") return SelfTest();
-if (args.Length > 0 && args[0] == "--install") return await InstallAsync();
+if (args.Length > 0 && args[0] == "--install") return await InstallAsync(args[1..]);
 if (args.Length > 1 && args[0] == "--upscale") return await UpscaleAsync(args[1], args[2..]);
 if (args.Length > 0 && args[0] == "--pngcheck") return await PngCheckAsync();
+if (args.Length > 1 && args[0] == "--getmodel") return await GetModelsAsync(args[1..]);
+if (args.Length > 0 && args[0] == "--omdb") return await OmdbStatsAsync();
+if (args.Length > 0 && args[0] == "--models")
+{
+    await ModelLibrary.ScanAsync(Console.WriteLine, CancellationToken.None);
+    foreach (var m in ModelLibrary.List()) Console.WriteLine($"{m.FileName,-50} {m.Size / 1e6,8:0.0} MB  {m.Summary}");
+    return 0;
+}
 if (args.Length > 1 && args[0] == "--probe")
 {
     var m = await MediaProbe.ProbeAsync(args[1]);
@@ -79,6 +91,37 @@ static int SelfTest()
     Check("probe: frame estimate", probe.FrameCountEstimate == 240);
     Check("probe: text vs bitmap subs", probe.Subtitles.Count(x => x.IsText) == 1 && probe.ChapterCount == 2);
 
+    // PyTorch engine
+    Check("torch tag from file name", EngineCatalog.Tag(new EngineSettings { Engine = EngineKind.PyTorch, Model = "4x Foo+Bar_v2.safetensors" }) == "4x-Foo-Bar_v2");
+    Check("torch segment = 10 s", VideoUpscaler.StreamChunkFrames(23.976) == 240 && VideoUpscaler.StreamChunkFrames(1) == 24);
+    Check("torch RGB codecs store 10-bit", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.FFV1, hd, highBitDepth: true)).Contains("format=gbrp10le"));
+    Check("alpha pixel formats", TorchImageUpscaler.HasAlpha("rgba") && TorchImageUpscaler.HasAlpha("ya8") && TorchImageUpscaler.HasAlpha("yuva420p")
+                                 && !TorchImageUpscaler.HasAlpha("yuvj420p") && !TorchImageUpscaler.HasAlpha("rgb24"));
+    Check("16-bit sources stay 16-bit", TorchImageUpscaler.IsDeep("rgb48be") && !TorchImageUpscaler.IsDeep("rgb24"));
+
+    // OpenModelDB
+    Check("url: mirror before GitHub before Drive", OpenModelDb.PickUrl([
+        "https://mega.nz/file/x#y", "https://drive.google.com/file/d/ABC/view", "https://github.com/a/b/releases/download/v1/m.pth",
+        "https://objectstorage.us-phoenix-1.oraclecloud.com/n/x/b/y/o/m.pth"])!.Contains("objectstorage"));
+    Check("url: browser-only hosts", OpenModelDb.PickUrl(["https://mega.nz/file/x#y", "https://1drv.ms/u/s!x", "https://www.mediafire.com/file/x/m.pth/file"]) is null);
+    Check("url: Google Drive file link", OpenModelDb.DirectUrl("https://drive.google.com/file/d/1Lm9-O_x/view?usp=drive_link")
+                                          == "https://drive.usercontent.google.com/download?id=1Lm9-O_x&export=download&confirm=t"
+                                          && OpenModelDb.DirectUrl("https://drive.google.com/open?id=1ldw").Contains("id=1ldw&"));
+    var cat = OpenModelDb.Parse("""
+        {"4x-A":{"name":"A","author":["x","y"],"license":null,"tags":["anime"],"description":"d","date":"2024-01-01","architecture":"esrgan",
+                 "size":["64nf"],"scale":4,"inputChannels":3,"outputChannels":3,
+                 "resources":[{"platform":"pytorch","type":"pth","size":5,"sha256":"AB","urls":["https://github.com/a/b/releases/download/v/a.pth"]},
+                              {"platform":"pytorch","type":"safetensors","size":4,"sha256":"cd","urls":["https://github.com/a/b/releases/download/v/a.safetensors"]}]},
+         "2x-V":{"name":"V","author":"z","tags":[],"description":"","date":"","architecture":"rife","scale":2,"inputChannels":3,"outputChannels":3,
+                 "resources":[{"platform":"pytorch","type":"pth","urls":["https://github.com/a/b/raw/main/v.pth"]}]},
+         "1x-G":{"name":"G","author":"z","tags":[],"description":"","date":"","architecture":"compact","scale":1,"inputChannels":1,"outputChannels":1,"resources":[]}}
+        """, """{"anime":{"name":"Anime"}}""", """{"esrgan":{"name":"ESRGAN","input":"image"},"rife":{"name":"RIFE","input":"video"}}""", DateTime.UtcNow);
+    var a4 = cat.Models.First(m => m.Id == "4x-A");
+    Check("omdb: author list, null license, tag search", a4.Author == "x, y" && a4.License == "" && a4.SearchText.Contains("anime"));
+    Check("omdb: prefers safetensors", a4.FileName == "4x-A.safetensors" && a4.PyTorch!.Sha256 == "cd");
+    Check("omdb: video and 1-channel models flagged", cat.Models.First(m => m.Id == "2x-V").Unsupported!.StartsWith("video")
+                                                    && cat.Models.First(m => m.Id == "1x-G").Unsupported is not null);
+
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);
     var first = Upscaler.OutputPath(Path.Combine(dir, "clip.mkv"), "", "tag", ".mov");
@@ -115,16 +158,17 @@ static async Task<int> PngCheckAsync()
     return fails == 0 ? 0 : 1;
 }
 
-static async Task<int> InstallAsync()
+static async Task<int> InstallAsync(string[] only)
 {
     var settings = new AppSettings();
     var tm = new ToolManager(settings);
     int fails = 0;
-    foreach (var st in tm.GetStatuses())
+    foreach (var st in tm.GetStatuses().Where(s => only.Length == 0 || only.Contains(s.Definition.Id)))
     {
         try
         {
-            await tm.InstallAsync(st, null, CancellationToken.None);
+            string last = "";
+            await tm.InstallAsync(st, new SyncInstallProgress(p => { if (p.Stage != last) { last = p.Stage; Console.WriteLine("     " + p.Stage); } }), CancellationToken.None);
             var path = ToolManager.PathOf(st.Definition.Id);
             Console.WriteLine($"PASS {st.Definition.Name} {st.Installed?.Version} -> {path}");
             Console.WriteLine("     " + await ToolManager.ProbeVersionAsync(st.Definition.Id));
@@ -150,8 +194,9 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Gpu = Get("gpu", "auto"),
         TileSize = int.Parse(Get("tile", "0")),
         Tta = Get("tta", "0") == "1",
+        Fp16 = Get("fp16", "1") == "1",
     };
-    engine.Model = Get("model", EngineCatalog.Get(engine.Engine).Models[0].Id);
+    engine.Model = Get("model", EngineCatalog.Get(engine.Engine).Models.FirstOrDefault()?.Id ?? "");
     var output = new OutputSettings
     {
         VideoCodec = Enum.Parse<VideoCodec>(Get("codec", "ProRes422HQ"), true),
@@ -161,6 +206,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
     };
     using var cts = new CancellationTokenSource();
     if (int.TryParse(Get("stopafter", ""), out var stopAfter)) cts.CancelAfter(TimeSpan.FromSeconds(stopAfter));
+    double stopAt = double.TryParse(Get("stopat", ""), System.Globalization.CultureInfo.InvariantCulture, out var sa) ? sa : 2;
     string lastStage = "";
     var ctx = new UpscaleContext
     {
@@ -171,6 +217,11 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Log = l => Console.WriteLine("  " + l),
         Progress = new SyncProgress(p =>
         {
+            if (p.Fraction >= stopAt && p.Fraction < 1 && !cts.IsCancellationRequested)
+            {
+                Console.WriteLine($"  stopping at {p.Fraction:P0}: {p.Stage}");
+                cts.Cancel();
+            }
             var stage = p.Stage.Split(" (")[0];
             if (stage != lastStage) { Console.WriteLine($"  [{p.Fraction:P0}] {p.Stage}"); lastStage = stage; }
         }),
@@ -194,7 +245,47 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
     }
 }
 
+static async Task<int> GetModelsAsync(string[] ids)
+{
+    var cat = await OpenModelDb.LoadAsync(false, CancellationToken.None);
+    int fails = 0;
+    foreach (var id in ids)
+    {
+        var m = cat.Models.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        try
+        {
+            if (m is null) throw new KeyNotFoundException("not in the OpenModelDB catalog");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var file = await OpenModelDb.DownloadAsync(m, null, CancellationToken.None);
+            var lm = ModelLibrary.Find(file)!;
+            Console.WriteLine($"PASS {id} -> {file} ({lm.Size / 1e6:0.0} MB, {lm.Summary}) from {new Uri(OpenModelDb.DirectUrl(m.DownloadUrl!)).Host} in {sw.Elapsed.TotalSeconds:0.0}s");
+        }
+        catch (Exception ex)
+        {
+            fails++;
+            Console.WriteLine($"FAIL {id}: {ex.Message}");
+        }
+    }
+    return fails == 0 ? 0 : 1;
+}
+
+static async Task<int> OmdbStatsAsync()
+{
+    var cat = await OpenModelDb.LoadAsync(false, CancellationToken.None);
+    var ok = cat.Models.Where(m => m.Unsupported is null).ToList();
+    Console.WriteLine($"{cat.Models.Count} models, {ok.Count} runnable, {ok.Count(m => m.DownloadUrl is not null)} downloadable in-app, " +
+                      $"{cat.Tags.Count} tags; fetched {cat.FetchedUtc:u}");
+    foreach (var g in cat.Models.Where(m => m.Unsupported is not null).GroupBy(m => m.Unsupported!.Split(' ')[0]))
+        Console.WriteLine($"  not runnable: {g.Count(),3} x {g.First().Unsupported}");
+    return 0;
+}
+
 sealed class SyncProgress(Action<JobProgress> action) : IProgress<JobProgress>
 {
     public void Report(JobProgress value) => action(value);
+}
+
+sealed class SyncInstallProgress(Action<InstallProgress> action) : IProgress<InstallProgress>
+{
+    public void Report(InstallProgress value) => action(value);
 }

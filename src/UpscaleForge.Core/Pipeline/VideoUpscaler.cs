@@ -39,15 +39,19 @@ public static class VideoUpscaler
         int scale = ctx.Engine.Scale;
         int outW = src.Width * scale, outH = src.Height * scale;
         ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH} {VideoCodecs.Label(ctx.Output.VideoCodec)}");
+        bool torch = ctx.Engine.Engine == EngineKind.PyTorch;
         if (src.IsHdr)
-            ctx.Log("Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
+            ctx.Log(torch
+                ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
+                : "Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
 
         var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx)));
         var statePath = Path.Combine(work, "state.json");
         var state = Json.Load<VideoJobState>(statePath) ?? new VideoJobState
         {
             Source = input,
-            ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames : AutoChunkFrames(outW, outH),
+            ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
+                : torch ? StreamChunkFrames(src.Fps) : AutoChunkFrames(outW, outH),
         };
         // Only whole, existing segments count; anything after the first gap is redone.
         int valid = 0;
@@ -59,19 +63,39 @@ public static class VideoUpscaler
         long total = Math.Max(1, src.FrameCountEstimate);
         int chunksEstimate = (int)Math.Ceiling(total / (double)state.ChunkFrames);
         if (state.Completed > 0) ctx.Log($"Resuming after chunk {state.Completed} of about {chunksEstimate} ({state.FramesDone} frames already done).");
-        ctx.Log($"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
+        ctx.Log(torch
+            ? $"Streaming in memory; a resume point every {state.ChunkFrames} frames (about {chunksEstimate} segments). Work folder: {work}"
+            : $"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
 
         var started = DateTime.UtcNow;
         long framesAtStart = state.FramesDone;
-        void Report(string stage)
+        void Report(string stage, long frames)
         {
-            double f = Math.Min(0.99, state.FramesDone / (double)total);
+            double f = Math.Min(0.99, frames / (double)total);
             var elapsed = (DateTime.UtcNow - started).TotalSeconds;
-            var doneNow = state.FramesDone - framesAtStart;
+            var doneNow = frames - framesAtStart;
             string speed = doneNow > 0 && elapsed > 1 ? $" - {doneNow / elapsed:0.00} fps" : "";
-            string eta = doneNow > 0 && elapsed > 1 ? $", ETA {TimeSpan.FromSeconds((total - state.FramesDone) / (doneNow / elapsed)):hh\\:mm\\:ss}" : "";
-            ctx.Progress?.Report(new(f, $"{stage} ({state.FramesDone}/{total} frames{speed}{eta})"));
+            string eta = doneNow > 0 && elapsed > 1 ? $", ETA {TimeSpan.FromSeconds(Math.Max(0, total - frames) / (doneNow / elapsed)):hh\\:mm\\:ss}" : "";
+            ctx.Progress?.Report(new(f, $"{stage} ({frames}/{total} frames{speed}{eta})"));
         }
+
+        if (torch) await StreamAsync(ffmpeg, input, src, state, statePath, work, ctx, Report, ct);
+        else await ChunkedAsync(ffmpeg, input, src, state, statePath, work, chunksEstimate, ctx, Report, ct);
+
+        if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
+        ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
+        await MuxAsync(ffmpeg, input, src, output, work, state.Completed, ctx, ct);
+        ctx.Log($"Done: {state.FramesDone} frames, {(DateTime.UtcNow - started).TotalMinutes:0.0} min.");
+        try { Directory.Delete(work, true); } catch { }
+        ctx.Progress?.Report(new(1, "Done"));
+        return output;
+    }
+
+    /// <summary>ncnn engines: decode to PNG chunk folders, upscale each folder, encode each to a segment.</summary>
+    static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string statePath, string work,
+        int chunksEstimate, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+    {
+        void Report(string stage) => report(stage, state.FramesDone);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = linked.Token;
@@ -128,14 +152,6 @@ public static class VideoUpscaler
             if (real is not null) throw real;
             throw;
         }
-
-        if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
-        ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
-        await MuxAsync(ffmpeg, input, src, output, work, state.Completed, ctx, ct);
-        ctx.Log($"Done: {state.FramesDone} frames, {(DateTime.UtcNow - started).TotalMinutes:0.0} min.");
-        try { Directory.Delete(work, true); } catch { }
-        ctx.Progress?.Report(new(1, "Done"));
-        return output;
     }
 
     /// <summary>Same source + same settings = same work folder, which is what makes resume work.</summary>
@@ -147,6 +163,9 @@ public static class VideoUpscaler
         var stem = new string(Path.GetFileNameWithoutExtension(input).Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').Take(40).ToArray());
         return $"{stem}-{hash}";
     }
+
+    /// <summary>PyTorch streams frames in memory, so a segment only sets how much a resume redoes: about 10 seconds.</summary>
+    public static int StreamChunkFrames(double fps) => (int)Math.Clamp(Math.Round(fps * 10), 24, 600);
 
     /// <summary>About 2 GB of uncompressed output frames per chunk, between 24 and 600 frames.</summary>
     public static int AutoChunkFrames(int outW, int outH) =>
@@ -160,20 +179,7 @@ public static class VideoUpscaler
     {
         try
         {
-            long startFrame = (long)state.Completed * state.ChunkFrames;
-            var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
-            if (startFrame > 0)
-            {
-                // Accurate input seek to just before the first frame of the next chunk.
-                var t = (startFrame - 0.25) / src.Fps;
-                args.AddRange(["-ss", t.ToString("0.######", CultureInfo.InvariantCulture)]);
-            }
-            var matrix = VideoCodecs.SourceMatrix(src);
-            args.AddRange(["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
-                "-vf", $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format=rgb24",
-                "-fps_mode", "cfr", "-r", src.FrameRate,
-                "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
-            var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
+            var spec = DecoderSpec(ffmpeg, input, src, (long)state.Completed * state.ChunkFrames, "rgb24");
             ctx.Log(spec.CommandLine);
 
             var errors = new StringBuilder();
@@ -211,6 +217,117 @@ public static class VideoUpscaler
             writer.Complete();
         }
         catch (Exception ex) { writer.TryComplete(ex); throw; }
+    }
+
+    /// <summary>FFmpeg decoding the source to raw RGB on stdout, from <paramref name="startFrame"/> on, at a constant rate.</summary>
+    static ProcessSpec DecoderSpec(string ffmpeg, string input, MediaInfo src, long startFrame, string pixFmt)
+    {
+        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
+        if (startFrame > 0)
+        {
+            // Accurate input seek to just before the first frame of the next chunk.
+            var t = (startFrame - 0.25) / src.Fps;
+            args.AddRange(["-ss", t.ToString("0.######", CultureInfo.InvariantCulture)]);
+        }
+        var matrix = VideoCodecs.SourceMatrix(src);
+        args.AddRange(["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format={pixFmt}",
+            "-fps_mode", "cfr", "-r", src.FrameRate,
+            "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1"]);
+        return new ProcessSpec { FileName = ffmpeg, Args = args };
+    }
+
+    /// <summary>
+    /// PyTorch: one decoder feeds one long-running worker through a pipe; the worker's output frames go straight into
+    /// FFmpeg encoders, a new one (and segment file) every ChunkFrames frames. No frame touches the disk.
+    /// </summary>
+    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string statePath, string work,
+        UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+    {
+        int scale = ctx.Engine.Scale;
+        int outW = src.Width * scale, outH = src.Height * scale;
+        var decSpec = DecoderSpec(ffmpeg, input, src, (long)state.Completed * state.ChunkFrames, "rgb48le");
+        var wkSpec = TorchWorker.StreamSpec(ctx.Engine, src.Width, src.Height);
+        ctx.Log(decSpec.CommandLine);
+        ctx.Log(wkSpec.CommandLine);
+
+        PipedProcess? enc = null;
+        string? encTmp = null;
+        int inSeg = 0, index = state.Completed;
+        long frames = state.FramesDone;
+        try
+        {
+            using var wk = PipedProcess.Start(wkSpec, "PyTorch worker", onLine: l =>
+            {
+                if (l.StartsWith("READY") || l.StartsWith("NOTE") || l.StartsWith("WARNING")) ctx.Log(l);
+            });
+            using var dec = PipedProcess.Start(decSpec, "FFmpeg (decode)", stdin: false);
+            using var reg = ct.Register(() => { dec.Kill(); wk.Kill(); enc?.Kill(); });
+            var feed = PipedProcess.PumpAsync(dec, wk, ct);
+            report("Loading model", frames);
+
+            var frame = new byte[(long)outW * outH * 6 > int.MaxValue
+                ? throw new InvalidOperationException($"{outW}x{outH} is too large for one frame buffer.") : outW * outH * 6];
+
+            async Task FinishSegment()
+            {
+                enc!.CloseStdin();
+                await enc.WaitAsync(ctx.Log);
+                enc.Dispose();
+                enc = null;
+                File.Move(encTmp!, SegmentPath(work, index, ctx.Output), true);
+                state.Completed = index + 1;
+                state.FramesDone += inSeg;
+                Json.Save(statePath, state);
+                index++;
+                inSeg = 0;
+            }
+
+            while (true)
+            {
+                int read = await ReadFrameAsync(wk.Stdout, frame, ct);
+                if (read < frame.Length) break;
+                if (enc is null)
+                {
+                    var seg = SegmentPath(work, index, ctx.Output);
+                    encTmp = seg + ".part" + Path.GetExtension(seg);
+                    var args = new List<string>
+                    {
+                        "-hide_banner", "-nostdin", "-loglevel", "error",
+                        "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", $"{outW}x{outH}", "-framerate", src.FrameRate, "-i", "pipe:0",
+                    };
+                    args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true));
+                    args.AddRange(["-y", encTmp]);
+                    var encSpec = new ProcessSpec { FileName = ffmpeg, Args = args };
+                    if (index == state.Completed) ctx.Log(encSpec.CommandLine);
+                    enc = PipedProcess.Start(encSpec, "FFmpeg (encode segment)");
+                }
+                try { await enc.Stdin.WriteAsync(frame, ct); }
+                catch (IOException) { await enc.WaitAsync(ctx.Log); throw; }
+                inSeg++;
+                frames++;
+                if (frames % 5 == 0 || inSeg == 1) report("Upscaling", frames);
+                if (inSeg == state.ChunkFrames) await FinishSegment();
+            }
+
+            // The worker's output ended: only a clean exit of decoder and worker makes the last short segment valid.
+            await feed;
+            ct.ThrowIfCancellationRequested();
+            await wk.WaitAsync(ctx.Log);
+            await dec.WaitAsync(ctx.Log);
+            if (enc is not null) await FinishSegment();
+            report("Upscaling", frames);
+        }
+        catch when (ct.IsCancellationRequested)
+        {
+            ctx.Log($"Stopped. {state.Completed} segment(s) are kept; starting this file again resumes from there.");
+            throw new OperationCanceledException(ct);
+        }
+        finally
+        {
+            enc?.Dispose();
+            if (encTmp is not null) try { File.Delete(encTmp); } catch { }
+        }
     }
 
     static async Task<int> ReadFrameAsync(Stream s, byte[] buf, CancellationToken ct)

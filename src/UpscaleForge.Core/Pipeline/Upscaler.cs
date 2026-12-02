@@ -29,21 +29,41 @@ public static class Upscaler
         if (!File.Exists(input)) throw new FileNotFoundException("Source file not found: " + input);
         EngineCatalog.Normalize(ctx.Engine);
         var engine = EngineCatalog.Get(ctx.Engine.Engine);
-        ToolManager.Require(engine.ToolId);
         ToolManager.Require(ToolCatalog.FFmpeg);
+        if (!engine.IsTorch && ToolManager.PathOf(engine.ToolId) is null)
+            throw new InvalidOperationException($"{engine.Name} is not installed. Install it in the Tools tab.");
+        if (engine.IsTorch && ToolManager.PathOf(engine.ToolId) is null)
+            throw new InvalidOperationException("The PyTorch engine needs Python + PyTorch. Install it in the Tools tab.");
+        if (engine.IsTorch && string.IsNullOrWhiteSpace(ctx.Engine.Model))
+            throw new InvalidOperationException("No PyTorch model selected. Download one in the Models tab.");
         if (EngineCatalog.MissingModelFile(ctx.Engine) is { } missing)
             throw new FileNotFoundException($"{engine.Name} has no model file for this combination: {missing}");
+
+        TorchModelInfo? torch = null;
+        if (engine.IsTorch)
+        {
+            torch = await ModelLibrary.InspectAsync(ctx.Engine.Model, ct);
+            if (!torch.IsRgb)
+                throw new NotSupportedException($"{ctx.Engine.Model} has {torch.InputChannels} input / {torch.OutputChannels} output channels; only RGB models are supported.");
+            ctx.Engine.Scale = torch.Scale;
+        }
 
         var kind = MediaProbe.KindOf(input);
         var ext = kind == MediaKind.Image ? ctx.Output.ImageExtension : ctx.Output.VideoExtension;
         var output = OutputPath(input, ctx.OutputDirectory, EngineCatalog.Tag(ctx.Engine), ext);
         ctx.Log($"{Path.GetFileName(input)} -> {output}");
-        ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, " +
-                $"denoise {EngineCatalog.NoiseLabel(ctx.Engine.Engine, ctx.Engine.Noise)}, GPU {ctx.Engine.Gpu}" +
-                (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : "") + (ctx.Engine.Tta ? ", TTA" : ""));
+        if (torch is not null)
+            ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model} ({torch.Architecture}, x{torch.Scale}), " +
+                    $"{(ctx.Engine.Gpu == "cpu" ? "CPU" : "GPU (MPS)")}, {(ctx.Engine.Fp16 && torch.SupportsHalf && ctx.Engine.Gpu != "cpu" ? "fp16" : "fp32")}" +
+                    (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : ""));
+        else
+            ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, " +
+                    $"denoise {EngineCatalog.NoiseLabel(ctx.Engine.Engine, ctx.Engine.Noise)}, GPU {ctx.Engine.Gpu}" +
+                    (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : "") + (ctx.Engine.Tta ? ", TTA" : ""));
 
         return kind switch
         {
+            MediaKind.Image when torch is not null => await TorchImageUpscaler.RunAsync(input, output, torch, ctx, ct),
             MediaKind.Image => await ImageUpscaler.RunAsync(input, output, ctx, ct),
             MediaKind.Video => await VideoUpscaler.RunAsync(input, output, ctx, ct),
             _ => throw new NotSupportedException("Not an image or video file: " + input),

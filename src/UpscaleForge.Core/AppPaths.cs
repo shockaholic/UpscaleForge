@@ -18,6 +18,8 @@ public static class AppPaths
     public static string Settings => Ensure(Path.Combine(Root, "Settings"));
     public static string Logs => Ensure(Path.Combine(Root, "Logs"));
     public static string DefaultTemp => Ensure(Path.Combine(Root, "Temp"));
+    /// <summary>PyTorch models (.pth / .safetensors) for the spandrel engine.</summary>
+    public static string Models => Ensure(Path.Combine(Root, "Models"));
 
     public static string Ensure(string dir)
     {

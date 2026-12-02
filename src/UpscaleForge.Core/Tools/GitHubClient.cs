@@ -54,6 +54,18 @@ public sealed class GitHubClient
         return await JsonSerializer.DeserializeAsync<List<GitHubRelease>>(s, cancellationToken: ct) ?? [];
     }
 
+    public async Task<GitHubRelease> GetReleaseByTagAsync(string repo, string tag, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}/releases/tags/{tag}");
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        if (_token.Length > 0) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        using var res = await Http.SendAsync(req, ct);
+        res.EnsureSuccessStatusCode();
+        await using var s = await res.Content.ReadAsStreamAsync(ct);
+        return await JsonSerializer.DeserializeAsync<GitHubRelease>(s, cancellationToken: ct)
+            ?? throw new InvalidOperationException($"Release {tag} of {repo} not found.");
+    }
+
     /// <summary>Token from Settings, else GITHUB_TOKEN / GH_TOKEN (CI runners share IPs and hit the anonymous limit).</summary>
     public static string TokenFrom(AppSettings settings) =>
         settings.GitHubToken is { Length: > 0 } t ? t

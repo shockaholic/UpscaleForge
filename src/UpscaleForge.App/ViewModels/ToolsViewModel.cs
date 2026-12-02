@@ -127,6 +127,9 @@ public partial class ToolsViewModel : ObservableObject
         Summary = $"{installed} of {Items.Count} installed" + (updates > 0 ? $", {updates} update(s) available" : "");
         OnPropertyChanged(nameof(TabHeader));
         _main.Upscale?.RefreshEngineWarning();
+        // Models copied in (or downloaded) before Python was installed are inspected once it is.
+        if (ToolManager.PathOf(ToolCatalog.Python) is not null)
+            _ = Task.Run(() => UpscaleForge.Core.Engines.ModelLibrary.ScanAsync(null, CancellationToken.None));
     }
 
     /// <summary>"Tools" or "Tools (2)" when updates are waiting.</summary>

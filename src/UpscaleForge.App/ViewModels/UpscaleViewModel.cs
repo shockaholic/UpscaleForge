@@ -41,6 +41,7 @@ public partial class UpscaleViewModel : ObservableObject
         _selectedEngine = EngineCatalog.Get(_engine.Engine);
         _tileSize = _engine.TileSize;
         _tta = _engine.Tta;
+        _fp16 = _engine.Fp16;
         _selectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
         _selectedImageFormat = _output.ImageFormat;
         _selectedContainer = _output.Container;
@@ -159,6 +160,11 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private int _tileSize;
     [ObservableProperty] private bool _tta;
     [ObservableProperty] private bool _hasNoise;
+    [ObservableProperty] private bool _fp16;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNcnn))]
+    private bool _isTorch;
+    public bool IsNcnn => !IsTorch;
     [ObservableProperty] private string _engineWarning = "";
 
     public string EngineDescription => SelectedEngine.Description;
@@ -200,6 +206,25 @@ public partial class UpscaleViewModel : ObservableObject
 
     partial void OnTileSizeChanged(int value) => _engine.TileSize = Math.Max(0, value);
     partial void OnTtaChanged(bool value) => _engine.Tta = value;
+    partial void OnFp16Changed(bool value) => _engine.Fp16 = value;
+
+    /// <summary>Selects the PyTorch engine with a model from the Models tab.</summary>
+    public void SelectTorchModel(string fileName)
+    {
+        _engine.Engine = EngineKind.PyTorch;
+        _engine.Model = fileName;
+        RebuildEngineOptions();
+        OnPropertyChanged(nameof(EngineDescription));
+    }
+
+    /// <summary>The Models folder changed (download, delete, inspection finished): refresh the PyTorch model list.</summary>
+    public void RefreshModels()
+    {
+        if (_engine.Engine == EngineKind.PyTorch && !IsRunning) RebuildEngineOptions();
+    }
+
+    [RelayCommand]
+    private void OpenModels() => _main.SelectedTab = MainViewModel.TabModels;
 
     /// <summary>Refills model / scale / denoise / GPU lists so only combinations the engine has model files for are offered.</summary>
     void RebuildEngineOptions()
@@ -211,18 +236,23 @@ public partial class UpscaleViewModel : ObservableObject
             var info = EngineCatalog.Get(_engine.Engine);
             SelectedEngine = info;
 
-            Replace(Models, info.Models);
-            var model = info.Model(_engine.Model)!;
+            IsTorch = info.IsTorch;
+            var models = info.Models;
+            if (!Models.Select(m => m.Id).SequenceEqual(models.Select(m => m.Id))) Replace(Models, models);
+            var model = Models.FirstOrDefault(m => m.Id == _engine.Model);
             SelectedModel = model;
 
-            Replace(Scales, model.Scales);
-            SelectedScale = _engine.Scale;
+            Replace(Scales, model?.Scales ?? []);
+            SelectedScale = model is null ? 0 : _engine.Scale;
 
-            Replace(NoiseOptions, model.NoiseFor(_engine.Scale).Select(n => new NoiseOption(n, EngineCatalog.NoiseLabel(info.Kind, n))));
+            Replace(NoiseOptions, (model?.NoiseFor(_engine.Scale) ?? []).Select(n => new NoiseOption(n, EngineCatalog.NoiseLabel(info.Kind, n))));
             HasNoise = NoiseOptions.Count > 0;
             SelectedNoise = NoiseOptions.FirstOrDefault(n => n.Value == _engine.Noise);
 
-            var gpus = new List<GpuOption> { new("auto", "Auto (Apple GPU via Metal)") };
+            var gpus = new List<GpuOption>
+            {
+                info.IsTorch ? new("auto", "Apple GPU (PyTorch MPS)") : new("auto", "Auto (Apple GPU via Metal)"),
+            };
             if (info.SupportsCpu) gpus.Add(new("cpu", "CPU (slow)"));
             Replace(GpuOptions, gpus);
             SelectedGpu = GpuOptions.FirstOrDefault(g => g.Value == _engine.Gpu) ?? GpuOptions[0];
@@ -236,7 +266,10 @@ public partial class UpscaleViewModel : ObservableObject
     {
         var info = EngineCatalog.Get(_engine.Engine);
         EngineWarning = ToolManager.PathOf(info.ToolId) is null
-            ? $"{info.Name} is not installed yet. Open the Tools tab and click Install."
+            ? info.IsTorch ? "Python + PyTorch is not installed yet. Open the Tools tab and click Install."
+                : $"{info.Name} is not installed yet. Open the Tools tab and click Install."
+            : info.IsTorch && Models.Count == 0 ? "No PyTorch models yet. Click \"Get models…\" to download some from OpenModelDB."
+            : info.IsTorch && string.IsNullOrEmpty(_engine.Model) ? "Pick a model."
             : EngineCatalog.MissingModelFile(_engine) is { } m ? "Model file missing: " + Path.GetFileName(m) : "";
     }
 

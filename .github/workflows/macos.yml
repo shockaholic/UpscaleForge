@@ -2,8 +2,8 @@ name: macOS (Apple Silicon)
 
 # Builds UpscaleForge.app for Apple Silicon, installs FFmpeg and the engines, runs real upscales and, for a
 # version tag (v0.2.0 ...), attaches UpscaleForge-x.y.z-macos-arm64.zip to that GitHub release.
-# GitHub's macOS runners have no usable GPU, so CI runs the pipeline with Real-CUGAN on the CPU
-# (testmedia/run-tests.sh cpu). The full GPU matrix runs on a real Mac: testmedia/run-tests.sh gpu.
+# GitHub's macOS runners have no usable GPU, so CI runs the pipeline with Real-CUGAN and the PyTorch engine
+# (a tiny OpenModelDB model) on the CPU: testmedia/run-tests.sh cpu. The GPU matrix runs on a real Mac.
 on:
   push:
     branches: [main]
@@ -24,9 +24,9 @@ jobs:
       DOTNET_NOLOGO: '1'
       GITHUB_TOKEN: ${{ github.token }}   # tool release lookups (avoids the anonymous API rate limit)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
 
@@ -36,10 +36,16 @@ jobs:
       - name: Self-test
         run: ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --selftest
 
-      - name: Install tools (FFmpeg, Real-ESRGAN, Real-CUGAN, waifu2x)
+      - name: Install tools (FFmpeg, Real-ESRGAN, Real-CUGAN, waifu2x, Python + PyTorch)
         run: |
           mkdir -p "$UPSCALEFORGE_ROOT"
           ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --install | tee install.log
+          if grep -q '^FAIL' install.log; then exit 1; fi
+
+      - name: OpenModelDB catalog and a test model
+        run: |
+          ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --omdb | tee -a install.log
+          ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --getmodel 2x-DigitalFlim-SuperUltraCompact | tee -a install.log
           if grep -q '^FAIL' install.log; then exit 1; fi
 
       - name: Make test clips
@@ -48,15 +54,15 @@ jobs:
       - name: Test upscales (CPU)
         run: |
           sh testmedia/run-tests.sh cpu | tee results.txt
-          echo '### macOS test upscales (Real-CUGAN on the CPU)' >> "$GITHUB_STEP_SUMMARY"
+          echo '### macOS test upscales (Real-CUGAN and PyTorch on the CPU)' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat results.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          if grep -Eq 'FAILED|FAIL |Unhandled|Exception' results.txt; then exit 1; fi
+          if grep -Eq 'FAILED|FAIL |Unhandled|Exception|tests skipped' results.txt; then exit 1; fi
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: upscaleforge-macos-logs
           path: |
@@ -77,7 +83,7 @@ jobs:
           sleep 20
           if kill -0 $PID 2>/dev/null; then echo "UpscaleForge is running"; kill $PID; else echo "UpscaleForge exited early"; exit 1; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: UpscaleForge-macos-arm64
           path: ${{ runner.temp }}/app/UpscaleForge-*-macos-arm64.zip

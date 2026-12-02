@@ -29,10 +29,10 @@ public partial class MainWindow : Window, IUiServices
         // UPSCALEFORGE_AUTOSTART=1 also runs the queue first (tests the UI's run loop end to end).
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_AUTOSTART") == "1")
             await vm.Upscale.StartCommand.ExecuteAsync(null);
-        for (int tab = 0; tab < 3; tab++)
+        for (int tab = 0; tab < 4; tab++)
         {
             vm.SelectedTab = tab;
-            await Task.Delay(700);
+            await Task.Delay(tab == MainViewModel.TabModels ? 2500 : 700);
             var size = new Avalonia.PixelSize((int)Bounds.Width, (int)Bounds.Height);
             using var bmp = new Avalonia.Media.Imaging.RenderTargetBitmap(size);
             bmp.Render(this);
@@ -76,6 +76,17 @@ public partial class MainWindow : Window, IUiServices
     {
         var dirs = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title });
         return dirs.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    public async Task<IReadOnlyList<string>> PickModelFilesAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Add PyTorch models",
+            AllowMultiple = true,
+            FileTypeFilter = [new FilePickerFileType("PyTorch models") { Patterns = ["*.pth", "*.safetensors", "*.pt", "*.ckpt"] }],
+        });
+        return files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
     }
 
     public void OpenPath(string path)

@@ -134,6 +134,7 @@ public sealed class ToolManager
     public async Task<AvailableRelease?> FindLatestAsync(ToolDefinition def, CancellationToken ct)
     {
         if (def.Source == ToolSourceKind.MartinRiedlFFmpeg) return await FindLatestMacFFmpegAsync(ct);
+        if (def.Source == ToolSourceKind.PythonTorch) return await PythonInstaller.FindLatestAsync(_settings, ct);
 
         var releases = await _gh.GetReleasesAsync(def.Repo, def.ReleaseScanDepth, ct);
         foreach (var pattern in def.Assets)
@@ -191,6 +192,11 @@ public sealed class ToolManager
         var def = status.Definition;
         var latest = status.Latest ?? await FindLatestAsync(def, ct)
             ?? throw new InvalidOperationException($"No download found for {def.Name}.");
+        if (def.Source == ToolSourceKind.PythonTorch)
+        {
+            status.Installed = await PythonInstaller.InstallAsync(def, latest, _settings, progress, ct);
+            return;
+        }
 
         var work = AppPaths.Ensure(Path.Combine(_settings.ResolveTemp(), "tool-downloads", def.Id + "-" + Guid.NewGuid().ToString("N")[..8]));
         try
@@ -231,7 +237,7 @@ public sealed class ToolManager
                 ExecutablePath = Path.GetRelativePath(staging, exe),
                 InstalledAt = DateTimeOffset.Now,
             };
-            Json.Save(Path.Combine(target, MarkerFile), info);
+            WriteMarker(def, info);
             status.Installed = info;
             progress?.Report(new(def.Name, "Installed " + latest.Version, 1));
         }
@@ -240,6 +246,9 @@ public sealed class ToolManager
             try { Directory.Delete(work, true); } catch { }
         }
     }
+
+    public static void WriteMarker(ToolDefinition def, InstalledTool info) =>
+        Json.Save(Path.Combine(FolderOf(def), MarkerFile), info);
 
     public static bool CanRollback(ToolDefinition def) => Directory.Exists(FolderOf(def) + ".old");
 
@@ -283,10 +292,15 @@ public sealed class ToolManager
     {
         var path = PathOf(id);
         if (path is null) return "";
-        var args = id == ToolCatalog.FFmpeg ? new List<string> { "-hide_banner", "-version" } : new List<string> { "-h" };
+        var args = id switch
+        {
+            ToolCatalog.FFmpeg => new List<string> { "-hide_banner", "-version" },
+            ToolCatalog.Python => ["-c", "import torch, spandrel; print('torch', torch.__version__, 'spandrel', spandrel.__version__, 'mps', torch.backends.mps.is_available())"],
+            _ => ["-h"],
+        };
         try
         {
-            var r = await ProcessRunner.CaptureAsync(new() { FileName = path, Args = args }, ct, 15_000);
+            var r = await ProcessRunner.CaptureAsync(new() { FileName = path, Args = args, Environment = PythonInstaller.Environment() }, ct, 60_000);
             return r.Output.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
         }
         catch { return ""; }

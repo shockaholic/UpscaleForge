@@ -3,7 +3,7 @@ using UpscaleForge.Core.Tools;
 
 namespace UpscaleForge.Core.Engines;
 
-public enum EngineKind { RealEsrgan, RealCugan, Waifu2x }
+public enum EngineKind { RealEsrgan, RealCugan, Waifu2x, PyTorch }
 
 /// <summary>What the user picked on the engine panel. Persisted in settings and part of the video resume key.</summary>
 public sealed class EngineSettings
@@ -20,6 +20,8 @@ public sealed class EngineSettings
     public string Gpu { get; set; } = "auto";
     /// <summary>load:proc:save thread counts; empty = engine default.</summary>
     public string Threads { get; set; } = "";
+    /// <summary>PyTorch only: half precision on the GPU when the architecture supports it (about twice as fast).</summary>
+    public bool Fp16 { get; set; } = true;
 }
 
 /// <summary>One model of an engine and the scale / denoise combinations it ships files for.</summary>
@@ -39,10 +41,14 @@ public sealed class EngineInfo
     public required EngineKind Kind { get; init; }
     public required string Name { get; init; }
     public required string ToolId { get; init; }
-    public required IReadOnlyList<EngineModel> Models { get; init; }
+    readonly IReadOnlyList<EngineModel> _models = [];
+    /// <summary>Fixed model list of an ncnn engine, or the current Models folder for PyTorch.</summary>
+    public IReadOnlyList<EngineModel> Models { get => ModelSource?.Invoke() ?? _models; init => _models = value; }
+    public Func<IReadOnlyList<EngineModel>>? ModelSource { get; init; }
     public bool SupportsCpu { get; init; }
     public string Description { get; init; } = "";
     public EngineModel? Model(string id) => Models.FirstOrDefault(m => m.Id == id);
+    public bool IsTorch => Kind == EngineKind.PyTorch;
     public override string ToString() => Name;
 }
 
@@ -86,7 +92,23 @@ public static class EngineCatalog
                 new() { Id = "models-upconv_7_photo", Label = "upconv_7 photo", Options = new Dictionary<int, int[]> { [2] = W2xNoise, [4] = W2xNoise, [8] = W2xNoise } },
             ],
         },
+        new()
+        {
+            Kind = EngineKind.PyTorch, Name = "PyTorch (spandrel)", ToolId = ToolCatalog.Python, SupportsCpu = true,
+            Description = "Runs any OpenModelDB model (ESRGAN, Compact, SPAN, DAT, HAT, SwinIR, OmniSR, PLKSR...) on the Apple GPU. " +
+                          "The scale is fixed by the model. Get models in the Models tab.",
+            ModelSource = TorchModels,
+        },
     ];
+
+    /// <summary>Usable models in the Models folder; the model's own scale is the only option.</summary>
+    static IReadOnlyList<EngineModel> TorchModels() =>
+        ModelLibrary.List().Where(m => m.Usable).Select(m => new EngineModel
+        {
+            Id = m.FileName,
+            Label = $"{m.DisplayName}  ({m.Info!.Architecture}, {m.Info.Scale}x)",
+            Options = new Dictionary<int, int[]> { [m.Info.Scale] = [] },
+        }).ToList();
 
     public static EngineInfo Get(EngineKind kind) => All.First(e => e.Kind == kind);
 
@@ -100,6 +122,17 @@ public static class EngineCatalog
     public static void Normalize(EngineSettings s)
     {
         var info = Get(s.Engine);
+        if (info.IsTorch)
+        {
+            // The model list can be empty (nothing downloaded yet); the job reports that when it starts.
+            var models = info.Models;
+            var m = info.Model(s.Model) ?? (ModelLibrary.Find(s.Model) is null ? models.FirstOrDefault() : null);
+            if (m is not null) { s.Model = m.Id; s.Scale = m.Scales.First(); }
+            s.Noise = -1;
+            s.Tta = false;
+            if (s.Gpu != "cpu") s.Gpu = "auto";
+            return;
+        }
         var model = info.Model(s.Model) ?? info.Models[0];
         s.Model = model.Id;
         if (!model.Options.ContainsKey(s.Scale))
@@ -114,9 +147,16 @@ public static class EngineCatalog
     public static string Tag(EngineSettings s) => s.Engine switch
     {
         EngineKind.RealEsrgan => $"realesrgan-{(s.Model == "realesr-animevideov3" ? "av3" : s.Model.Replace("realesrgan-", ""))}-x{s.Scale}",
+        EngineKind.PyTorch => SafeTag(Path.GetFileNameWithoutExtension(s.Model)),
         EngineKind.RealCugan => $"realcugan-{s.Model.Replace("models-", "")}-x{s.Scale}-n{s.Noise}",
         _ => $"waifu2x-{s.Model.Replace("models-", "").Replace("_anime_style_art_rgb", "-anime")}-x{s.Scale}-n{s.Noise}",
     };
+
+    static string SafeTag(string name)
+    {
+        var t = new string(name.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').ToArray()).Trim('-');
+        return t.Length == 0 ? "torch" : t.Length > 60 ? t[..60] : t;
+    }
 
     /// <summary>
     /// Command line for one engine run. <paramref name="input"/> and <paramref name="output"/> are either two files
@@ -149,6 +189,8 @@ public static class EngineCatalog
     /// <summary>The model file the engine will load, so a missing model is reported before a long job starts.</summary>
     public static string? MissingModelFile(EngineSettings s)
     {
+        if (s.Engine == EngineKind.PyTorch)
+            return File.Exists(ModelLibrary.PathOf(s.Model)) ? null : ModelLibrary.PathOf(s.Model);
         var exe = ToolManager.PathOf(Get(s.Engine).ToolId);
         if (exe is null) return null;
         var dir = Path.GetDirectoryName(exe)!;
