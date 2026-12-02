@@ -264,15 +264,16 @@ public static class VideoUpscaler
     static ProcessSpec DecoderSpec(string ffmpeg, string input, MediaInfo src, long startFrame, string pixFmt)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
+        string? trim = null;
         if (startFrame > 0)
         {
-            // Accurate input seek to just before the first frame of the next chunk.
-            var t = (startFrame - 0.25) / src.Fps;
-            args.AddRange(["-ss", t.ToString("0.######", CultureInfo.InvariantCulture)]);
+            // Resume: start exactly at the first frame of the next chunk (see FrameReader.Seek).
+            (var seek, trim) = FrameReader.Seek(src, startFrame);
+            args.AddRange(seek);
         }
         var matrix = VideoCodecs.SourceMatrix(src);
         args.AddRange(["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format={pixFmt}",
+            "-vf", (trim is null ? "" : trim + ",") + $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format={pixFmt}",
             "-fps_mode", "cfr", "-r", src.FrameRate,
             "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1"]);
         return new ProcessSpec { FileName = ffmpeg, Args = args };

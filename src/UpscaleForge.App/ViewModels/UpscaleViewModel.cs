@@ -58,8 +58,100 @@ public partial class UpscaleViewModel : ObservableObject
             RefreshCounts();
             SaveQueue();
         };
+        Player = new PlayerViewModel(this);
         RestoreQueue();
         RefreshCounts();
+    }
+
+    // ------------------------------------------------------------------ player
+
+    public PlayerViewModel Player { get; }
+
+    /// <summary>The left card shows the player instead of the file list.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LogHeight))]
+    private bool _showPlayer;
+
+    /// <summary>The log gives the player more room.</summary>
+    public double LogHeight => ShowPlayer ? 120 : 200;
+
+    partial void OnShowPlayerChanged(bool value)
+    {
+        if (value) Player.Load(SelectedItem);
+        else Player.Pause();
+    }
+
+    partial void OnSelectedItemChanged(QueueItemViewModel? value)
+    {
+        if (ShowPlayer) Player.Load(value);
+    }
+
+    [RelayCommand] private void OpenPlayer() => ShowPlayer = true;
+    [RelayCommand] private void OpenQueue() => ShowPlayer = false;
+
+    public string TempRoot => _main.Settings.ResolveTemp();
+
+    /// <summary>
+    /// Runs a preview encode of <paramref name="seconds"/> from <paramref name="startFrame"/> with the current settings,
+    /// in the same slot as the queue (Stop cancels it, the progress bars show it). Returns the preview file or null.
+    /// </summary>
+    public async Task<string?> RunPreviewAsync(QueueItemViewModel item, long startFrame, int seconds)
+    {
+        if (IsRunning) { _main.Status = "Wait for the queue to finish (or stop it) before making a preview."; return null; }
+        RefreshEngineWarning();
+        if (EngineWarning.Length > 0) { _main.Status = EngineWarning; return null; }
+        if (ToolManager.PathOf(ToolCatalog.FFmpeg) is null) { _main.Status = "FFmpeg is not installed. Open the Tools tab."; return null; }
+        IsRunning = true;
+        _stopAfterCurrent = false;
+        _main.Settings.Save();
+        _cts = new CancellationTokenSource();
+        CurrentFile = $"Preview: {item.Name}, {seconds} s";
+        _main.Status = $"Making a {seconds} s preview of {item.Name}…";
+        var progress = new Progress<JobProgress>(p =>
+        {
+            FileProgress = p.Fraction * 100;
+            OverallProgress = p.Fraction * 100;
+            StageText = p.Stage;
+        });
+        var ctx = new UpscaleContext
+        {
+            Engine = Json.Clone(_engine),
+            Output = Json.Clone(_output),
+            Interpolation = Json.Clone(_main.Settings.Interpolation),
+            TempRoot = TempRoot,
+            Log = AppendLog,
+            Progress = progress,
+        };
+        AppendLog($"---- Preview of {item.Name}");
+        try
+        {
+            var token = _cts.Token;
+            var path = await Task.Run(() => PreviewEncoder.RunAsync(item.Path, startFrame, seconds, ctx, token));
+            _main.Status = "Preview ready: compare it in the player.";
+            return path;
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog("Preview stopped.");
+            _main.Status = "Preview stopped.";
+            return null;
+        }
+        catch (Exception ex)
+        {
+            AppendLog("Preview FAILED: " + ex.Message);
+            _main.Status = "Preview failed: " + ex.Message;
+            return null;
+        }
+        finally
+        {
+            IsRunning = false;
+            _cts?.Dispose();
+            _cts = null;
+            CurrentFile = "Idle";
+            StageText = "";
+            FileProgress = 0;
+            OverallProgress = Items.Count == 0 ? 0 : Items.Count(i => i.State == ItemState.Done) * 100.0 / Items.Count;
+        }
     }
 
     // ------------------------------------------------------------------ file queue
@@ -441,7 +533,7 @@ public partial class UpscaleViewModel : ObservableObject
         _cts = new CancellationTokenSource();
         item.State = ItemState.Running;
         item.Progress = 0;
-        SelectedItem = item;
+        if (!ShowPlayer) SelectedItem = item;   // don't switch what the player shows
         CurrentFile = $"[{index}/{count}] {item.Name}";
         _main.Status = "Upscaling " + item.Name;
         var progress = new Progress<JobProgress>(p =>
@@ -471,6 +563,7 @@ public partial class UpscaleViewModel : ObservableObject
             item.Progress = 100;
             item.Stage = Path.GetFileName(item.OutputPath);
             SendSelectedToVidzCommand.NotifyCanExecuteChanged();
+            Player.OutputChanged(item);
             if (ctx.Output.SendToVidz && item.IsVideo)
             {
                 var err = await VidzBridge.SendAsync(item.OutputPath);
@@ -519,6 +612,7 @@ public partial class UpscaleViewModel : ObservableObject
 
     public void OnShutdown()
     {
+        Player.Close();
         _cts?.Cancel();
     }
 }

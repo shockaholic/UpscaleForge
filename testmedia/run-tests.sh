@@ -131,6 +131,13 @@ psnr() {
     -f null - 2>&1 | sed -n 's/.*average:\([0-9.]*\).*/\1/p'
 }
 
+# psnr_of <source> <w:h> <processed> <processed frame> <source frame>: PSNR of the processed frame scaled to the source size.
+psnr_of() {
+  "$FF" -hide_banner -i "$1" -i "$3" -filter_complex \
+    "[0:v]select=eq(n\,$5),setpts=0,format=rgb24[a];[1:v]select=eq(n\,$4),scale=$2:flags=area,setpts=0,format=rgb24[b];[a][b]psnr" \
+    -f null - 2>&1 | sed -n 's/.*average:\([0-9.]*\).*/\1/p'
+}
+
 # Resume: stop part-way, start again, and check every frame lines up with the source.
 # resume_test <label> <output file> <fraction to stop at> <width> <frame multiplier> <engine args...>  (segments of 30 frames)
 resume_test() {
@@ -160,6 +167,30 @@ G=""; IG=""; [ "$MODE" = cpu ] && { G="gpu=cpu"; IG="igpu=cpu"; }
 resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 640 1 engine=RealCugan scale=2 $G
 [ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 640 1 engine=PyTorch model=$TM $G
 resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
+
+# Player: frame-exact seeks (MPEG-PS with open GOPs, MKV) and a preview encode that starts on the chosen frame.
+echo "player:"
+$X --grab $C/dvd.mpg 0 1 14 15 44 45 88 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
+$X --grab $C/sd_clip.mkv 0 29 30 119 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
+printf "%-24s " preview_dvd
+pv=$($X --upscale $C/dvd.mpg engine=RealCugan scale=2 $G codec=FFV1 preview=1.4348 plen=1 2>&1 | sed -n 's/^DONE \(.*\) in [0-9.]*s$/\1/p')
+if [ -f "$pv" ]; then
+  echo "DONE $pv"
+  n=$("$FP" -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$pv")
+  a=$("$FP" -v error -select_streams a -show_entries stream=index -of csv=p=0 "$pv" | wc -l | tr -d ' ')
+  [ "$n" = 30 ] && [ "$a" = 1 ] && echo "  check ok   preview: 30 frames, audio" || echo "  CHECK FAILED preview: $n frames (want 30), $a audio"
+  # Preview frame k must be source frame 43 + k.
+  for k in 0 15 29; do
+    p0=$(psnr_of $C/dvd.mpg 720:480 "$pv" $k $((42 + k))); p1=$(psnr_of $C/dvd.mpg 720:480 "$pv" $k $((43 + k))); p2=$(psnr_of $C/dvd.mpg 720:480 "$pv" $k $((44 + k)))
+    if awk -v p="$p0" -v s="$p1" -v n="$p2" 'BEGIN { exit !(s > p + 3 && s > n + 3) }'; then
+      echo "  aligned ok   preview frame $k = source $((43 + k)): $p1 dB, neighbours $p0 / $p2 dB"
+    else
+      echo "  ALIGNMENT FAILED preview frame $k: source $((43 + k)) $p1 dB, neighbours $p0 / $p2 dB"
+    fi
+  done
+else
+  echo "FAILED (no preview file)"
+fi
 
 echo "outputs:"
 ls -lR "$O" | grep -E "\.(mkv|mov|png|webp|jpg)$" | awk '{print "  " $5 "\t" $9, $10, $11}'

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
 using UpscaleForge.App.ViewModels;
+using Path = System.IO.Path;
 
 namespace UpscaleForge.App.Views;
 
@@ -14,6 +15,11 @@ public partial class MainWindow : Window, IUiServices
         MainViewModel.Ui = this;
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = DragDropEffects.Copy);
         AddHandler(DragDrop.DropEvent, OnDrop);
+        // Double-clicking a file in the queue opens it in the player.
+        QueueList.DoubleTapped += (_, _) =>
+        {
+            if (DataContext is MainViewModel { Upscale: { SelectedItem: not null } up }) up.ShowPlayer = true;
+        };
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT") is { Length: > 0 } shot)
             Opened += async (_, _) => await SaveScreenshotsAsync(shot);
         else
@@ -33,14 +39,63 @@ public partial class MainWindow : Window, IUiServices
         // UPSCALEFORGE_AUTOSTART=1 also runs the queue first (tests the UI's run loop end to end).
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_AUTOSTART") == "1")
             await vm.Upscale.StartCommand.ExecuteAsync(null);
+        void Shot(string name)
+        {
+            var size = new Avalonia.PixelSize((int)Bounds.Width, (int)Bounds.Height);
+            using var bmp = new Avalonia.Media.Imaging.RenderTargetBitmap(size);
+            bmp.Render(this);
+            bmp.Save($"{prefix}-{name}.png");
+        }
         for (int tab = 0; tab < 4; tab++)
         {
             vm.SelectedTab = tab;
             await Task.Delay(tab == MainViewModel.TabModels ? 2500 : 700);
-            var size = new Avalonia.PixelSize((int)Bounds.Width, (int)Bounds.Height);
-            using var bmp = new Avalonia.Media.Imaging.RenderTargetBitmap(size);
-            bmp.Render(this);
-            bmp.Save($"{prefix}-{tab}.png");
+            Shot(tab.ToString());
+        }
+        // UPSCALEFORGE_SCREENSHOT_PLAYER=<video>:<frame> also opens that file in the player at that frame and renders each
+        // compare mode (with its newest preview), then plays two seconds and prints how far playback got.
+        if (Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_PLAYER") is { Length: > 0 } spec)
+        {
+            // <video>:<frame>[:preview] - with ":preview" the Preview button is pressed first (10 s from that frame).
+            bool makePreview = spec.EndsWith(":preview");
+            if (makePreview) spec = spec[..^":preview".Length];
+            int colon = spec.LastIndexOf(':');
+            var file = Path.GetFullPath(spec[..colon]);
+            long frame = long.Parse(spec[(colon + 1)..]);
+            vm.SelectedTab = 0;
+            var up = vm.Upscale;
+            up.AddPaths([file]);
+            up.SelectedItem = up.Items.First(i => i.Path == file);
+            up.ShowPlayer = true;
+            var pl = up.Player;
+            for (int i = 0; i < 100 && pl.Thumbnails.Any(t => t is null) | pl.Thumbnails.Count == 0; i++) await Task.Delay(100);
+            pl.Seek(frame);
+            await Task.Delay(800);
+            if (makePreview)
+            {
+                var sw = Stopwatch.StartNew();
+                await pl.MakePreviewCommand.ExecuteAsync(null);
+                Console.WriteLine($"preview: {vm.Status} ({sw.Elapsed.TotalSeconds:0.0} s), {pl.CompareOptions.Count - 1} compare option(s)");
+                await Task.Delay(800);
+            }
+            Console.WriteLine($"player: {pl.Title} | {pl.Details} | {pl.Timecode} | compare: {pl.SelectedCompare} | " +
+                              $"frame {pl.OriginalFrame?.PixelSize} processed {pl.ProcessedFrame?.PixelSize}");
+            foreach (var mode in Enum.GetValues<CompareMode>())
+            {
+                pl.CompareMode = mode;
+                await Task.Delay(700);
+                Shot("player-" + mode.ToString().ToLowerInvariant());
+            }
+            long before = pl.CurrentFrame;
+            var clock = Stopwatch.StartNew();
+            pl.TogglePlayCommand.Execute(null);
+            await Task.Delay(2000);
+            long during = pl.CurrentFrame;
+            pl.TogglePlayCommand.Execute(null);
+            Console.WriteLine($"playback: {during - before} frames in {clock.Elapsed.TotalSeconds:0.0} s (source {pl.Info?.Fps:0.###} fps)");
+            await Task.Delay(800);
+            Console.WriteLine($"after pause: {pl.Timecode} processed {pl.ProcessedFrame?.PixelSize}");
+            Shot("player-paused");
         }
         Close();
     }

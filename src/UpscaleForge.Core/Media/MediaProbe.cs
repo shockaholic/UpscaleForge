@@ -30,6 +30,27 @@ public sealed class MediaInfo
     public string ColorTransfer { get; set; } = "";
     public string ColorPrimaries { get; set; } = "";
     public string SampleAspect { get; set; } = "1:1";
+    /// <summary>ffprobe's field_order: progressive, tt, bb, tb, bt, or empty when the stream does not say.</summary>
+    public string FieldOrder { get; set; } = "";
+    /// <summary>Container (ffprobe format_name, e.g. "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mpeg").</summary>
+    public string FormatName { get; set; } = "";
+    /// <summary>The container's and the video stream's first timestamp; FFmpeg seeks relative to the container's.</summary>
+    public double FormatStart { get; set; }
+    public double VideoStart { get; set; }
+    /// <summary>MP4/MOV and MKV have an index, so FFmpeg's input seek lands on the exact frame; others (MPEG-PS/TS, AVI...) are approximate.</summary>
+    public bool ExactSeek => FormatName.StartsWith("mov,") || FormatName.StartsWith("matroska");
+    public bool IsInterlaced => FieldOrder is "tt" or "bb" or "tb" or "bt";
+
+    /// <summary>Width / height of one pixel (DVD and DV sources are not square).</summary>
+    public double PixelAspect => MediaProbe.Rate(SampleAspect.Replace(':', '/')) ?? 1;
+
+    public string ScanLabel => FieldOrder switch
+    {
+        "tt" or "tb" => "interlaced, top field first",
+        "bb" or "bt" => "interlaced, bottom field first",
+        "progressive" => "progressive",
+        _ => "scan type not flagged",
+    };
     public string VideoCodec { get; set; } = "";
     public List<string> AudioCodecs { get; } = [];
     public List<SubtitleInfo> Subtitles { get; } = [];
@@ -102,6 +123,8 @@ public static class MediaProbe
                         info.ColorSpace = Str(s, "color_space");
                         info.ColorTransfer = Str(s, "color_transfer");
                         info.ColorPrimaries = Str(s, "color_primaries");
+                        info.FieldOrder = Str(s, "field_order");
+                        if (Dbl(s, "start_time") is { } vs) info.VideoStart = vs;
                         if (Str(s, "sample_aspect_ratio") is { Length: > 0 } sar && sar != "0:1") info.SampleAspect = sar;
                         var rate = Str(s, "avg_frame_rate");
                         if (Rate(rate) is not > 0) rate = Str(s, "r_frame_rate");
@@ -121,6 +144,11 @@ public static class MediaProbe
                         break;
                 }
             }
+        if (root.TryGetProperty("format", out var f0))
+        {
+            info.FormatName = Str(f0, "format_name");
+            info.FormatStart = Dbl(f0, "start_time") ?? 0;
+        }
         if (info.Duration <= 0 && root.TryGetProperty("format", out var fmt)
             && double.TryParse(Str(fmt, "duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var fd))
             info.Duration = fd;
@@ -150,6 +178,9 @@ public static class MediaProbe
 
     static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) ? v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString() : "";
+
+    static double? Dbl(JsonElement e, string name) =>
+        double.TryParse(Str(e, name), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
 
     static int Int(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : 0;
 }

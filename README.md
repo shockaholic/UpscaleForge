@@ -24,8 +24,9 @@ reads the newest release. Nothing is installed into the system Python or Homebre
 
 The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
 
-- **Files**: drop images, videos or whole folders (or use *Add files… / Add folder…*). Each file shows its type,
-  resolution / frame rate / tracks, status and progress.
+- **Queue / Player**: the queue takes images, videos or whole folders (drop them, or *Add files… / Add folder…*);
+  each file shows its type, resolution / frame rate / tracks, status and progress. Double-click a file (or click
+  *Player*) to open it in the player (below).
 - **Preset**: ready-made settings (anime, live action, old/noisy video, frame rate only, photos), filtered and
   tuned for the Mac's unified memory: transformer models get smaller tiles on 32 GB Macs, and the heaviest
   (DRCT-L) is only offered from 64 GB. Presets that use an OpenModelDB model download it on *Apply*.
@@ -37,6 +38,26 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
 - **Output**: output folder (default: next to the source), image format (PNG / WebP / JPEG), video codec and container.
 - **Progress and log**: current file and stage with fps and ETA, file and queue progress, full log
   (also saved to `~/Library/Application Support/UpscaleForge/Logs`).
+
+### Player and preview encodes
+
+The player shows the selected file frame by frame, exactly as stored: no deinterlacing, and non-square pixels
+(DVD, DV) drawn at their display shape, so interlacing shows up as combing while you scrub. The header says whether
+the stream is flagged interlaced (and which field comes first).
+
+- **Timeline**: thumbnails with a time ruler; click or drag anywhere to scrub. Seeks are frame-exact, also in
+  MPEG-2 program streams (`.mpg` / `.vob`) and transport streams, whose own seeking can land a frame off.
+- **Transport**: start, −1 s, previous frame, play / pause, next frame, +1 s, end. Keys: Space, ← / →,
+  Shift+← / Shift+→, Home / End. Playback runs at the source frame rate, dropping frames when the decoder can't keep
+  up; it has no sound.
+- **Preview 10 / 20 / 30 s**: processes that many seconds from the playhead with the current engine, interpolation
+  and codec settings, through the same pipeline as a full job, so it looks exactly like the finished file will.
+  The section is cut losslessly first (FFV1 + FLAC) so it starts on exactly the frame under the playhead. Previews
+  are kept per source in `Temp/previews` and listed under *Compare*. A dashed box on the timeline marks what the
+  next preview will cover; the selected preview's section is highlighted.
+- **Compare**: a preview or the finished output against the source. *Split* shows both with a line you drag;
+  *Original* / *Processed* switch between them. The mouse wheel zooms around the pointer (pixels stay sharp
+  when magnified), dragging pans, and a double-click toggles fit / 100 %. Outside a preview's section the source is shown.
 
 The **Models** tab is a browser for [OpenModelDB](https://openmodeldb.info): search, filter by scale,
 architecture and tag, read the details, and **Download**. Files are checked against the catalog's SHA-256 and then
@@ -161,7 +182,7 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.4.0 out      # UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.5.0 out      # UpscaleForge.app + zip
 ```
 
 ### Tests
@@ -185,7 +206,10 @@ of a segment boundary and after the resume point line up with the source frame f
 Other harness commands: `--omdb` (catalog summary), `--models` (inspect the Models folder), `--presets`,
 `--probe <file>`; `--upscale <file> preset="Photos · fast"` applies a preset.
 `UPSCALEFORGE_SCREENSHOT=/tmp/shot` renders every tab to PNGs and quits (`UPSCALEFORGE_AUTOSTART=1` runs the
-saved queue first).
+saved queue first; `UPSCALEFORGE_SCREENSHOT_PLAYER=<video>:<frame>[:preview]` also opens that video in the player,
+optionally presses *Preview*, renders each compare mode and times two seconds of playback).
+`--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
+makes a preview encode.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
 which diffusion models are offered).
 
@@ -200,3 +224,4 @@ app bundle, smoke-launches it and attaches the zip to tagged releases. Run the G
 3. ✅ RIFE / CAIN / DAIN interpolation, RealSR, SRMD, persistent batch queue, presets by unified memory size.
    (Anime4KCPP has no macOS release; it would need building from source.)
 4. ✅ SeedVR2, FlashVSR+ and SUPIR in the app's own Python (no ComfyUI); large variants offered only with enough memory.
+5. ✅ Player with frame-exact scrubbing, playback and 10 / 20 / 30 s preview encodes compared against the source.

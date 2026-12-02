@@ -14,6 +14,8 @@ using UpscaleForge.Core.Tools;
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
+//        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
+//   --grab <video> <frame...>          checks the player's frame seeks: each grabbed frame must equal that frame decoded in order
 //   --probe <file>                     prints what the app sees in a file
 //   --getmodel <openmodeldb id...>     downloads models from OpenModelDB into the Models folder (PASS/FAIL each)
 //   --getdiffusion seedvr2/3b ...      downloads diffusion weights (seedvr2/3b, flashvsr/turbo, supir/v0Q...)
@@ -26,6 +28,7 @@ Console.WriteLine($"Data folder: {AppPaths.Root}");
 if (args.Length > 0 && args[0] == "--selftest") return SelfTest();
 if (args.Length > 0 && args[0] == "--install") return await InstallAsync(args[1..]);
 if (args.Length > 1 && args[0] == "--upscale") return await UpscaleAsync(args[1], args[2..]);
+if (args.Length > 2 && args[0] == "--grab") return await GrabCheckAsync(args[1], args[2..]);
 if (args.Length > 0 && args[0] == "--pngcheck") return await PngCheckAsync();
 if (args.Length > 1 && args[0] == "--getmodel") return await GetModelsAsync(args[1..]);
 if (args.Length > 1 && args[0] == "--getdiffusion") return await GetDiffusionAsync(args[1..]);
@@ -168,6 +171,28 @@ static int SelfTest()
     else
         Check("diffusion: below 24 GB SUPIR falls back to Real-ESRGAN and is not offered", dsup.Engine == EngineKind.RealEsrgan
             && EngineCatalog.Available.All(e => !e.IsDiffusion));
+
+    // player and previews
+    var mp4 = new MediaInfo { Path = "a.mp4", Width = 1920, Height = 1080, Fps = 24000 / 1001.0, FormatName = "mov,mp4,m4a,3gp,3g2,mj2", FrameCountEstimate = 1000 };
+    var mpg = new MediaInfo { Path = "a.mpg", Width = 720, Height = 480, Fps = 30000 / 1001.0, FormatName = "mpeg", FormatStart = 0.522, VideoStart = 0.533, FrameCountEstimate = 900 };
+    var (s0, t0) = FrameReader.Seek(mp4, 0);
+    var (s1, t1) = FrameReader.Seek(mp4, 240);
+    var (s2, t2) = FrameReader.Seek(mpg, 600);
+    Check("player: indexed containers seek directly, MPEG trims on its own timestamps",
+        s0.Count == 0 && t0 is null && s1.SequenceEqual(["-ss", "9.999573"]) && t1 is null
+        && s2.SequenceEqual(["-copyts", "-ss", "18.011658"]) && t2 == "trim=start=20.544658,setpts=PTS-STARTPTS");
+    Check("player: frames shrink to fit, keeping even sizes", FrameReader.FitSize(mp4, 192, 108) == (192, 108)
+        && FrameReader.FitSize(mpg, 0, 0) == (720, 480) && FrameReader.FitSize(mpg, 160, 90) == (136, 90));
+    Check("preview: start moves back so the section ends inside the video",
+        PreviewEncoder.ClampStart(mp4, 990, 10) == 1000 - 240 && PreviewEncoder.ClampStart(mp4, 5, 10) == 5 && PreviewEncoder.ClampStart(mpg, -3, 30) == 0);
+    var pvDir = PreviewEncoder.Folder(Path.Combine(Path.GetTempPath(), "uf-selftest-pv"), "/x/My Film.mkv");
+    Directory.CreateDirectory(pvDir);
+    File.WriteAllText(Path.Combine(pvDir, "My_Film_f4071_20s_realesrgan-av3-x2_rife-v4.6-2x.mkv"), "");
+    File.WriteAllText(Path.Combine(pvDir, "cut_My_Film_f9_10s.mkv"), "");
+    var pvs = PreviewEncoder.List(Path.Combine(Path.GetTempPath(), "uf-selftest-pv"), "/x/My Film.mkv");
+    Check("preview: finished previews are listed with their section and settings", pvs.Count == 1 && pvs[0].StartFrame == 4071
+        && pvs[0].Seconds == 20 && pvs[0].Tag == "realesrgan-av3-x2_rife-v4.6-2x" && pvs[0].Label(24000 / 1001.0) == "2:49 +20s · realesrgan-av3-x2_rife-v4.6-2x");
+    Directory.Delete(Path.Combine(Path.GetTempPath(), "uf-selftest-pv"), true);
 
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);
@@ -314,7 +339,9 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
     var sw = System.Diagnostics.Stopwatch.StartNew();
     try
     {
-        var result = await Upscaler.RunAsync(input, ctx, cts.Token);
+        var result = double.TryParse(Get("preview", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pv)
+            ? await PreviewEncoder.RunAsync(input, (long)Math.Round(pv * (await MediaProbe.ProbeAsync(input)).Fps), int.Parse(Get("plen", "10")), ctx, cts.Token)
+            : await Upscaler.RunAsync(input, ctx, cts.Token);
         Console.WriteLine($"DONE {result} in {sw.Elapsed.TotalSeconds:0.0}s");
         return 0;
     }
@@ -328,6 +355,40 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Console.WriteLine("FAILED " + ex.Message);
         return 1;
     }
+}
+
+static async Task<int> GrabCheckAsync(string input, string[] frames)
+{
+    var m = await MediaProbe.ProbeAsync(input);
+    Console.WriteLine($"  {m.Summary}, {m.ScanLabel}, pixel aspect {m.PixelAspect:0.###}");
+    var want = frames.Select(long.Parse).ToList();
+    // Reference: every frame decoded in order, keeping the wanted ones.
+    var reference = new Dictionary<long, byte[]>();
+    using (var stream = new FrameReader.FrameStream(m, 0, 0, 0))
+        for (long i = 0; i <= want.Max(); i++)
+        {
+            var f = await stream.ReadAsync(CancellationToken.None);
+            if (f is null) break;
+            reference[i] = (byte[])f.Bgra.Clone();
+        }
+    int fails = 0;
+    foreach (var n in want)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var g = await FrameReader.GrabAsync(m, n, 0, 0, CancellationToken.None);
+        bool ok = g is not null && reference.TryGetValue(n, out var r) && r.AsSpan().SequenceEqual(g.Bgra);
+        // A stream started at n must begin with the same frame (playback from the playhead).
+        using var st = new FrameReader.FrameStream(m, n, 0, 0);
+        var first = await st.ReadAsync(CancellationToken.None);
+        ok &= first is not null && g is not null && first.Bgra.AsSpan().SequenceEqual(g.Bgra);
+        string got = g is null ? "none" : string.Join(",", reference.Where(r => r.Value.AsSpan().SequenceEqual(g.Bgra)).Select(r => r.Key));
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} frame {n} ({sw.ElapsedMilliseconds} ms){(ok ? "" : $" got [{got}]")}");
+        if (!ok) fails++;
+    }
+    var thumb = await FrameReader.GrabAsync(m, want.Max(), 160, 90, CancellationToken.None, keyframe: true);
+    Console.WriteLine(thumb is { Width: <= 160, Height: <= 90 } ? $"PASS thumbnail {thumb.Width}x{thumb.Height}" : "FAIL thumbnail");
+    if (thumb is null) fails++;
+    return fails == 0 ? 0 : 1;
 }
 
 static async Task<int> GetModelsAsync(string[] ids)

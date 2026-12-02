@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UpscaleForge.App.ViewModels"
+        xmlns:v="using:UpscaleForge.App.Views"
         x:Class="UpscaleForge.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Title="UpscaleForge"
@@ -24,16 +25,20 @@
 
       <!-- ================================================================ UPSCALE -->
       <TabItem Header="Upscale">
-        <Grid DataContext="{Binding Upscale}" x:DataType="vm:UpscaleViewModel" RowDefinitions="*,Auto,200">
+        <Grid DataContext="{Binding Upscale}" x:DataType="vm:UpscaleViewModel" RowDefinitions="*,Auto,Auto">
 
           <Grid ColumnDefinitions="*,440">
-            <!-- file queue -->
+            <!-- file queue / player -->
             <Border Classes="card" Margin="0,0,10,10">
               <DockPanel>
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-                  <TextBlock Text="FILES" Classes="h" Margin="0" VerticalAlignment="Center" />
-                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                    <Button Classes="accent" Content="Add files…" Command="{Binding AddFilesCommand}" />
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
+                  <StackPanel Orientation="Horizontal" Spacing="4">
+                    <Button Content="Queue" Command="{Binding OpenQueueCommand}" Classes.accent="{Binding !ShowPlayer}" MinWidth="70" HorizontalContentAlignment="Center" />
+                    <Button Content="Player" Command="{Binding OpenPlayerCommand}" Classes.accent="{Binding ShowPlayer}" MinWidth="70" HorizontalContentAlignment="Center"
+                            ToolTip.Tip="Scrub through the selected file, play it and make preview encodes (double-click a file to open it here)" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" IsVisible="{Binding !ShowPlayer}">
+                    <Button Content="Add files…" Command="{Binding AddFilesCommand}" />
                     <Button Content="Add folder…" Command="{Binding AddFolderCommand}" />
                     <Button Content="▲" Command="{Binding MoveUpCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="Move up" />
                     <Button Content="▼" Command="{Binding MoveDownCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="Move down" />
@@ -42,29 +47,102 @@
                     <Button Content="Clear finished" Command="{Binding ClearFinishedCommand}" />
                     <Button Content="Clear all" Command="{Binding ClearAllCommand}" />
                   </StackPanel>
+                  <Panel Grid.Column="2" IsVisible="{Binding ShowPlayer}">
+                  <StackPanel Orientation="Horizontal" Spacing="6" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
+                    <TextBlock Text="Compare" Classes="label" IsVisible="{Binding HasFile}" />
+                    <ComboBox ItemsSource="{Binding CompareOptions}" SelectedItem="{Binding SelectedCompare}" Width="360" IsVisible="{Binding HasFile}"
+                              ToolTip.Tip="A preview encode or the finished output, shown against the source" />
+                    <ComboBox ItemsSource="{Binding CompareModes}" SelectedItem="{Binding CompareMode}" Width="120" IsVisible="{Binding HasCompare}"
+                              ToolTip.Tip="Split: drag the line. Original / Processed: switch between them" />
+                    <Button Content="Show file" Command="{Binding RevealCompareCommand}" IsVisible="{Binding HasCompare}" />
+                  </StackPanel>
+                  </Panel>
                 </Grid>
-                <TextBlock DockPanel.Dock="Bottom" Text="{Binding QueueSummary}" Classes="dim" Margin="2,8,0,0" />
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="3*,70,2*,150,140" Margin="8,0,8,4" Opacity="0.6">
-                  <TextBlock Text="File" FontSize="12" />
-                  <TextBlock Grid.Column="1" Text="Type" FontSize="12" />
-                  <TextBlock Grid.Column="2" Text="Info" FontSize="12" />
-                  <TextBlock Grid.Column="3" Text="Status" FontSize="12" />
-                  <TextBlock Grid.Column="4" Text="Progress" FontSize="12" />
-                </Grid>
-                <ListBox Classes="queue" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
-                         Background="Transparent">
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:QueueItemViewModel">
-                      <Grid ColumnDefinitions="3*,70,2*,150,140" ToolTip.Tip="{Binding Stage}">
-                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <TextBlock Grid.Column="1" Text="{Binding KindLabel}" Classes="dim" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="{Binding Info}" Classes="dim" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <TextBlock Grid.Column="3" Text="{Binding StateLabel}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <ProgressBar Grid.Column="4" Value="{Binding Progress}" Maximum="100" Height="6" MinWidth="0" VerticalAlignment="Center" />
+
+                <Panel>
+                  <!-- queue -->
+                  <DockPanel IsVisible="{Binding !ShowPlayer}">
+                    <TextBlock DockPanel.Dock="Bottom" Text="{Binding QueueSummary}" Classes="dim" Margin="2,8,0,0" />
+                    <Grid DockPanel.Dock="Top" ColumnDefinitions="3*,70,2*,150,140" Margin="8,0,8,4" Opacity="0.6">
+                      <TextBlock Text="File" FontSize="12" />
+                      <TextBlock Grid.Column="1" Text="Type" FontSize="12" />
+                      <TextBlock Grid.Column="2" Text="Info" FontSize="12" />
+                      <TextBlock Grid.Column="3" Text="Status" FontSize="12" />
+                      <TextBlock Grid.Column="4" Text="Progress" FontSize="12" />
+                    </Grid>
+                    <ListBox x:Name="QueueList" Classes="queue" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
+                             Background="Transparent">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:QueueItemViewModel">
+                          <Grid ColumnDefinitions="3*,70,2*,150,140" ToolTip.Tip="{Binding Stage}" Background="Transparent">
+                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock Grid.Column="1" Text="{Binding KindLabel}" Classes="dim" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="{Binding Info}" Classes="dim" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock Grid.Column="3" Text="{Binding StateLabel}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ProgressBar Grid.Column="4" Value="{Binding Progress}" Maximum="100" Height="6" MinWidth="0" VerticalAlignment="Center" />
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </DockPanel>
+
+                  <!-- player -->
+                  <Panel IsVisible="{Binding ShowPlayer}">
+                  <DockPanel DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
+                    <DockPanel.KeyBindings>
+                      <KeyBinding Gesture="Space" Command="{Binding TogglePlayCommand}" />
+                      <KeyBinding Gesture="Left" Command="{Binding StepBackCommand}" />
+                      <KeyBinding Gesture="Right" Command="{Binding StepForwardCommand}" />
+                      <KeyBinding Gesture="Shift+Left" Command="{Binding JumpBackCommand}" />
+                      <KeyBinding Gesture="Shift+Right" Command="{Binding JumpForwardCommand}" />
+                      <KeyBinding Gesture="Home" Command="{Binding GoStartCommand}" />
+                      <KeyBinding Gesture="End" Command="{Binding GoEndCommand}" />
+                    </DockPanel.KeyBindings>
+                    <StackPanel DockPanel.Dock="Top" Margin="2,0,0,6" Spacing="1">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Details}" Classes="dim" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,6,0,0" IsVisible="{Binding IsVideo}">
+                      <v:TimelineView Height="66" Total="{Binding TotalFrames}" Current="{Binding CurrentFrame}" Fps="{Binding Info.Fps, FallbackValue=25}"
+                                      Thumbnails="{Binding Thumbnails}" ThumbnailVersion="{Binding ThumbnailVersion}"
+                                      RangeStart="{Binding CompareStart}" RangeEnd="{Binding CompareEnd}" PendingLength="{Binding PendingLength}" />
+                      <Grid ColumnDefinitions="*,Auto,*">
+                        <TextBlock Text="{Binding Timecode}" FontFamily="Menlo,monospace" FontSize="12.5" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                          <Button Content="⏮" Command="{Binding GoStartCommand}" ToolTip.Tip="Start (Home)" />
+                          <Button Content="−1s" Command="{Binding JumpBackCommand}" ToolTip.Tip="Back one second (Shift+Left)" />
+                          <Button Content="◀︎|" Command="{Binding StepBackCommand}" ToolTip.Tip="Previous frame (Left)" />
+                          <Button Content="{Binding PlayLabel}" Command="{Binding TogglePlayCommand}" MinWidth="52" HorizontalContentAlignment="Center"
+                                  ToolTip.Tip="Play / pause (Space). Plays without sound." />
+                          <Button Content="|▶︎" Command="{Binding StepForwardCommand}" ToolTip.Tip="Next frame (Right)" />
+                          <Button Content="+1s" Command="{Binding JumpForwardCommand}" ToolTip.Tip="Forward one second (Shift+Right)" />
+                          <Button Content="⏭" Command="{Binding GoEndCommand}" ToolTip.Tip="End (End)" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                          <ComboBox ItemsSource="{Binding PreviewLengths}" SelectedItem="{Binding PreviewSeconds}" Width="80" ToolTip.Tip="Preview length">
+                            <ComboBox.ItemTemplate>
+                              <DataTemplate x:DataType="x:Int32">
+                                <TextBlock Text="{Binding StringFormat='{}{0} s'}" />
+                              </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                          </ComboBox>
+                          <Button Classes="accent" Content="{Binding PreviewButtonLabel}" Command="{Binding MakePreviewCommand}"
+                                  ToolTip.Tip="Process this many seconds from the playhead with the current settings, then compare" />
+                        </StackPanel>
                       </Grid>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
+                    </StackPanel>
+                    <Panel>
+                      <v:FrameView Original="{Binding OriginalFrame}" Processed="{Binding ProcessedFrame}" Version="{Binding FrameVersion}"
+                                   Mode="{Binding CompareMode}" PixelAspect="{Binding PixelAspect}" />
+                      <TextBlock Text="{Binding Overlay}" Foreground="White" Background="#99000000" Padding="8,4" Margin="8"
+                                 HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                 IsVisible="{Binding Overlay, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                      <TextBlock Text="Select a file in the queue, then open the player." Classes="dim" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 IsVisible="{Binding Item, Converter={x:Static ObjectConverters.IsNull}}" />
+                    </Panel>
+                  </DockPanel>
+                  </Panel>
+                </Panel>
               </DockPanel>
             </Border>
 
@@ -233,7 +311,7 @@
           </Border>
 
           <!-- log -->
-          <Border Grid.Row="2" Classes="card" Padding="10,8">
+          <Border Grid.Row="2" Classes="card" Padding="10,8" Height="{Binding LogHeight}">
             <DockPanel>
               <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
                 <TextBlock Text="LOG" Classes="h" Margin="0" VerticalAlignment="Center" />

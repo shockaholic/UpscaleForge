@@ -43,6 +43,10 @@ Q="-hide_banner -loglevel error -y"
 # 2 s, 30 fps, 256x144 MP4 with AAC (MOV/ProRes path).
 "$FF" $Q -f lavfi -i "smptehdbars=size=256x144:rate=30:duration=2" -f lavfi -i "sine=frequency=880:duration=2" \
   -c:v libx264 -pix_fmt yuv420p -c:a aac short.mp4
+# 3 s DVD-style MPEG-2: 720x480, interlaced top field first (real combing from 59.94p motion), 4:3 with 8:9 pixels.
+"$FF" $Q -f lavfi -i "testsrc2=size=720x480:rate=60000/1001:duration=3" -f lavfi -i "sine=frequency=330:duration=3" \
+  -vf "interlace=scan=tff,setsar=8/9" -c:v mpeg2video -flags +ildct+ilme -b:v 6M -maxrate 8M -bufsize 1835k -g 15 \
+  -c:a mp2 -b:a 192k dvd.mpg
 # Images: PNG with alpha, JPEG, TIFF (converted to PNG before the engine).
 "$FF" $Q -f lavfi -i "testsrc2=size=200x150" -frames:v 1 -vf format=rgba,colorchannelmixer=aa=0.6 alpha.png
 "$FF" $Q -f lavfi -i "mandelbrot=size=240x160" -frames:v 1 -q:v 2 photo.jpg
