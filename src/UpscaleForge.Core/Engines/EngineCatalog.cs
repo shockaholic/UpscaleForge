@@ -169,6 +169,10 @@ public static class EngineCatalog
 
     public static EngineInfo Get(EngineKind kind) => All.First(e => e.Kind == kind);
 
+    /// <summary>The engines this Mac can run: diffusion engines are left out when none of their models fits its memory.</summary>
+    public static IReadOnlyList<EngineInfo> Available =>
+        All.Where(e => !e.IsDiffusion || DiffusionCatalog.For(e.Kind, Hardware.MacHardware.MemoryGB).Any()).ToList();
+
     public static string NoiseLabel(EngineKind kind, int noise) => kind switch
     {
         EngineKind.RealCugan => noise switch { -1 => "Conservative", 0 => "No denoise", _ => $"Denoise {noise}x" },
@@ -192,6 +196,14 @@ public static class EngineCatalog
         }
         if (info.IsDiffusion)
         {
+            if (info.Models.Count == 0)
+            {
+                // Settings or a queue from a Mac with more memory: no model of this engine fits here.
+                s.Engine = EngineKind.RealEsrgan;
+                s.Model = "";
+                Normalize(s);
+                return;
+            }
             s.Tta = false;
             s.Gpu = "auto";
         }

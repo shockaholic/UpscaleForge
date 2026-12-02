@@ -162,8 +162,12 @@ static int SelfTest()
         .All(f => f.Revision.Length == 40 && (f.Size < 10_000_000 || f.Sha256.Length == 64)));
     var dsup = new EngineSettings { Engine = EngineKind.Supir, Model = "nope", Scale = 3, Tta = true };
     EngineCatalog.Normalize(dsup);
-    Check("diffusion: SUPIR normalizes to an offered model and scale", dsup.Model == "v0Q" && dsup.Scale is 2 or 4 && !dsup.Tta
-                                                                     && EngineCatalog.Tag(dsup).StartsWith("supir-v0Q-x"));
+    if (MacHardware.MemoryGB >= 24)
+        Check("diffusion: SUPIR normalizes to an offered model and scale", dsup.Model == "v0Q" && dsup.Scale is 2 or 4 && !dsup.Tta
+                                                                         && EngineCatalog.Tag(dsup).StartsWith("supir-v0Q-x"));
+    else
+        Check("diffusion: below 24 GB SUPIR falls back to Real-ESRGAN and is not offered", dsup.Engine == EngineKind.RealEsrgan
+            && EngineCatalog.Available.All(e => !e.IsDiffusion));
 
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);

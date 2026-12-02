@@ -158,7 +158,7 @@ public partial class UpscaleViewModel : ObservableObject
 
     // ------------------------------------------------------------------ engine panel
 
-    public IReadOnlyList<EngineInfo> Engines => EngineCatalog.All;
+    public IReadOnlyList<EngineInfo> Engines { get; } = EngineCatalog.Available;
     public ObservableCollection<EngineModel> Models { get; } = [];
     public ObservableCollection<int> Scales { get; } = [];
     public ObservableCollection<NoiseOption> NoiseOptions { get; } = [];

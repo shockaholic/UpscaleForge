@@ -186,6 +186,8 @@ Other harness commands: `--omdb` (catalog summary), `--models` (inspect the Mode
 `--probe <file>`; `--upscale <file> preset="Photos · fast"` applies a preset.
 `UPSCALEFORGE_SCREENSHOT=/tmp/shot` renders every tab to PNGs and quits (`UPSCALEFORGE_AUTOSTART=1` runs the
 saved queue first).
+`UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
+which diffusion models are offered).
 
 GitHub's macOS runners have no usable GPU, so CI (`.github/workflows/macos.yml`) runs the CPU matrix, builds the
 app bundle, smoke-launches it and attaches the zip to tagged releases. Run the GPU matrix on a real Mac.

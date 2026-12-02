@@ -28,7 +28,10 @@ public static class MacHardware
     public static long MemoryBytes { get; } =
         Read("hw.memsize") is { Length: 8 } b ? BitConverter.ToInt64(b) : 0;
 
-    public static int MemoryGB => (int)Math.Round(MemoryBytes / (1024.0 * 1024 * 1024));
+    /// <summary>Unified memory in GB. UPSCALEFORGE_MEMORY_GB overrides it, to test what smaller or bigger Macs are offered.</summary>
+    public static int MemoryGB { get; } =
+        int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_MEMORY_GB"), out var gb) && gb > 0
+            ? gb : (int)Math.Round(MemoryBytes / (1024.0 * 1024 * 1024));
 
     public static string Summary => $"{Chip}, {MemoryGB} GB unified memory";
 }
