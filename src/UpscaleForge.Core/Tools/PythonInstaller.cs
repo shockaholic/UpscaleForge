@@ -85,6 +85,9 @@ public static class PythonInstaller
 
             await PipAsync(python, ["install", "--upgrade", "pip"], "Updating pip", Report, ct);
             await PipAsync(python, ["install", "--upgrade", .. Packages], "Installing PyTorch and spandrel", Report, ct);
+            // Diffusion engines keep their packages in this Python: put them back into the new one.
+            foreach (var d in ToolCatalog.All.Where(t => t.Source == ToolSourceKind.PythonSource && ToolManager.GetInstalled(t) is not null))
+                await PythonSourceInstaller.InstallPackagesAsync(python, d, Report, ct);
 
             Report("Checking PyTorch on the GPU", 0.95);
             var check = await ProcessRunner.CaptureAsync(new()
@@ -119,7 +122,7 @@ public static class PythonInstaller
         }
     }
 
-    static async Task PipAsync(string python, string[] args, string stage, Action<string, double> report, CancellationToken ct)
+    internal static async Task PipAsync(string python, string[] args, string stage, Action<string, double> report, CancellationToken ct)
     {
         var tail = new Queue<string>();
         report(stage, 0.1);
@@ -143,12 +146,12 @@ public static class PythonInstaller
     }
 
     /// <summary>Writes the worker script next to the private Python (refreshed when the app's copy changes).</summary>
-    public static string WorkerScript()
+    public static string WorkerScript(string name = "uf_torch_worker.py")
     {
         var dir = AppPaths.Ensure(Path.Combine(AppPaths.Root, "Scripts"));
-        var path = Path.Combine(dir, "uf_torch_worker.py");
-        using var s = typeof(PythonInstaller).Assembly.GetManifestResourceStream("UpscaleForge.Core.Resources.uf_torch_worker.py")
-            ?? throw new InvalidOperationException("Worker script resource missing.");
+        var path = Path.Combine(dir, name);
+        using var s = typeof(PythonInstaller).Assembly.GetManifestResourceStream("UpscaleForge.Core.Resources." + name)
+            ?? throw new InvalidOperationException("Worker script resource missing: " + name);
         using var r = new StreamReader(s);
         var text = r.ReadToEnd();
         if (!File.Exists(path) || File.ReadAllText(path) != text) File.WriteAllText(path, text);

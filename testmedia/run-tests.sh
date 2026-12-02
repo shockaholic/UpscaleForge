@@ -1,6 +1,6 @@
 #!/bin/sh
 # End-to-end upscale matrix against the synthetic clips from make-clips.sh.
-#   testmedia/run-tests.sh [gpu|cpu]
+#   testmedia/run-tests.sh [gpu|cpu|diffusion]
 # gpu (default): every engine on the Mac's GPU. Run this on a real Mac.
 # cpu: Real-CUGAN, RealSR, RIFE and PyTorch on the CPU (GitHub's macOS runners have no usable GPU), still covering
 #      the decode -> chunk -> encode -> mux pipeline, every output codec, resume and images.
@@ -38,6 +38,24 @@ expect() {
 }
 
 $X --pngcheck | grep -E "^(PASS|FAIL)"
+
+# diffusion: SeedVR2, FlashVSR+ and SUPIR on the GPU (slow, several GB of weights). Install them in the Tools tab
+# (or: UpscaleForge.Smoke --install seedvr2 flashvsr supir) and fetch weights with --getdiffusion seedvr2/3b flashvsr/turbo supir/v0Q.
+if [ "$MODE" = diffusion ]; then
+  run seedvr2_3b_prores    $C/short.mp4 engine=SeedVR2 model=3b scale=2 codec=ProRes422HQ
+  expect 'short_seedvr2-3b-x2.mkv' 512 60 0 0
+  run seedvr2_img          $C/photo.jpg engine=SeedVR2 model=3b scale=2
+  run flashvsr_turbo_ffv1  $C/short.mp4 engine=FlashVsr model=turbo scale=2 codec=FFV1
+  expect 'short_flashvsr-turbo-x2.mkv' 512 60 0 0
+  run supir_img            $C/photo.jpg engine=Supir model=v0Q scale=2 steps=10
+  run supir_alpha          $C/alpha.png engine=Supir model=v0F scale=1 steps=10
+  run flashvsr_image_skip  $C/photo.jpg engine=FlashVsr model=turbo scale=2
+  for f in photo_seedvr2-3b-x2.png photo_supir-v0Q-x2.png alpha_supir-v0F-x1.png; do
+    if [ -f "$O/$f" ]; then echo "  check ok   $f: $("$FP" -v error -show_entries stream=width,height,pix_fmt -of csv=p=0 "$O/$f")"
+    else echo "  CHECK FAILED $f: missing"; fi
+  done
+  exit 0
+fi
 
 if [ "$MODE" = gpu ]; then
   run esrgan_av3_prores    $C/sd_clip.mkv engine=RealEsrgan scale=2 codec=ProRes422HQ chunk=40

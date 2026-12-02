@@ -71,6 +71,18 @@ public static class Presets
             P("Photos · DRCT-L max quality (PyTorch)", "4x Nomos2 hq DRCT-L from OpenModelDB: the heaviest photo model here (242 MB); slow, needs lots of memory.",
                 new() { Engine = EngineKind.PyTorch, Model = "4x-Nomos2-hq-drct-l.pth", TileSize = TorchTile(memoryGB, true) },
                 omdb: "4x-Nomos2-hq-drct-l", minMem: 64),
+            P("Restore old video · SeedVR2 3B (diffusion)", "SeedVR2 3B 2x: rebuilds detail in soft, old or compressed footage. " +
+                "Very slow (about 0.1-0.2 fps); best for short clips. Weights: 7.3 GB on first use.",
+                new() { Engine = EngineKind.SeedVR2, Model = "3b", Scale = 2 }, codec: VideoCodec.ProRes422HQ, minMem: 24),
+            P("Restore old video · SeedVR2 7B max quality (diffusion)", "SeedVR2 7B 2x, the largest restoration model. " +
+                "Extremely slow; needs 64 GB. Weights: 17 GB on first use.",
+                new() { Engine = EngineKind.SeedVR2, Model = "7b", Scale = 2, TileSize = 1024 }, codec: VideoCodec.ProRes422HQ, minMem: 64),
+            P("Low-res video 4x · FlashVSR+ Turbo (diffusion)", "FlashVSR+ Turbo 4x for small sources (up to about 180p-360p in, 720p-1440p out). " +
+                "Weights: 7 GB on first use.",
+                new() { Engine = EngineKind.FlashVsr, Model = "turbo", Scale = 4 }, codec: VideoCodec.ProRes422HQ, minMem: 24),
+            P("Restore photos · SUPIR (diffusion)", "SUPIR v0Q 2x, 50 steps: restores damaged or very low-quality photos. About 1.5 min per image. " +
+                "Non-commercial licence. Weights: 9.6 GB on first use.",
+                new() { Engine = EngineKind.Supir, Model = "v0Q", Scale = 2 }, minMem: 24),
         };
         return all.Where(p => p.MinMemoryGB <= Math.Max(memoryGB, 1)).ToList();
     }

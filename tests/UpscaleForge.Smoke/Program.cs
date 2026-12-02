@@ -16,6 +16,7 @@ using UpscaleForge.Core.Tools;
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //   --probe <file>                     prints what the app sees in a file
 //   --getmodel <openmodeldb id...>     downloads models from OpenModelDB into the Models folder (PASS/FAIL each)
+//   --getdiffusion seedvr2/3b ...      downloads diffusion weights (seedvr2/3b, flashvsr/turbo, supir/v0Q...)
 //   --omdb                             catalog summary: how many models the app can download and run
 //   --models                           inspects and lists the Models folder
 
@@ -27,6 +28,7 @@ if (args.Length > 0 && args[0] == "--install") return await InstallAsync(args[1.
 if (args.Length > 1 && args[0] == "--upscale") return await UpscaleAsync(args[1], args[2..]);
 if (args.Length > 0 && args[0] == "--pngcheck") return await PngCheckAsync();
 if (args.Length > 1 && args[0] == "--getmodel") return await GetModelsAsync(args[1..]);
+if (args.Length > 1 && args[0] == "--getdiffusion") return await GetDiffusionAsync(args[1..]);
 if (args.Length > 0 && args[0] == "--omdb") return await OmdbStatsAsync();
 if (args.Length > 0 && args[0] == "--presets")
 {
@@ -150,8 +152,24 @@ static int SelfTest()
     Check("presets: apply keeps the bound objects", ReferenceEquals(engineRef, ps.Engine) && ps.Engine.Engine == EngineKind.RealCugan
                                                     && ps.Interpolation.Enabled && ps.Interpolation.Multiplier == 2);
 
+    // Step 4: diffusion engines.
+    Check("diffusion: SeedVR2 batch is 4n+1 and fits memory",
+        DiffusionCatalog.SeedVr2Batch(32, "3b", 1280, 720) == 17 && DiffusionCatalog.SeedVr2Batch(32, "3b", 1920, 1080) == 5
+        && DiffusionCatalog.SeedVr2Batch(128, "7b", 1920, 1080) % 4 == 1 && DiffusionCatalog.SeedVr2Batch(16, "7b", 3840, 2160) == 1);
+    Check("diffusion: 7B models only from 64 GB", !DiffusionCatalog.For(EngineKind.SeedVR2, 32).Any(m => m.Id.StartsWith("7b"))
+                                                   && DiffusionCatalog.For(EngineKind.SeedVR2, 64).Count() == 3);
+    Check("diffusion: every big file has a hash and a pinned revision", DiffusionCatalog.All.SelectMany(m => m.Files)
+        .All(f => f.Revision.Length == 40 && (f.Size < 10_000_000 || f.Sha256.Length == 64)));
+    var dsup = new EngineSettings { Engine = EngineKind.Supir, Model = "nope", Scale = 3, Tta = true };
+    EngineCatalog.Normalize(dsup);
+    Check("diffusion: SUPIR normalizes to an offered model and scale", dsup.Model == "v0Q" && dsup.Scale is 2 or 4 && !dsup.Tta
+                                                                     && EngineCatalog.Tag(dsup).StartsWith("supir-v0Q-x"));
+
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);
+    var png = Path.Combine(dir, "size.png");
+    new PngWriter(37, 21).WriteAsync(png, new byte[37 * 21 * 3], CancellationToken.None).GetAwaiter().GetResult();
+    Check("png: size read from the header", PngWriter.ReadSize(png) == (37, 21));
     var qfile = Path.Combine(dir, "queue.json");
     var qmedia = Path.Combine(dir, "a.mkv");
     File.WriteAllText(qmedia, "");
@@ -197,7 +215,8 @@ static async Task<int> InstallAsync(string[] only)
     var settings = new AppSettings();
     var tm = new ToolManager(settings);
     int fails = 0;
-    foreach (var st in tm.GetStatuses().Where(s => only.Length == 0 || only.Contains(s.Definition.Id)))
+    // The diffusion engines (several GB of packages and weights, GPU only) are installed only when named.
+    foreach (var st in tm.GetStatuses().Where(s => only.Length == 0 ? s.Definition.Category != ToolCategory.Diffusion : only.Contains(s.Definition.Id)))
     {
         try
         {
@@ -229,6 +248,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         TileSize = int.Parse(Get("tile", "0")),
         Tta = Get("tta", "0") == "1",
         Fp16 = Get("fp16", "1") == "1",
+        Steps = int.Parse(Get("steps", "0")),
     };
     engine.Model = Get("model", EngineCatalog.Get(engine.Engine).Models.FirstOrDefault()?.Id ?? "");
     var output = new OutputSettings
@@ -339,6 +359,27 @@ static async Task<int> OmdbStatsAsync()
     foreach (var g in cat.Models.Where(m => m.Unsupported is not null).GroupBy(m => m.Unsupported!.Split(' ')[0]))
         Console.WriteLine($"  not runnable: {g.Count(),3} x {g.First().Unsupported}");
     return 0;
+}
+
+// Downloads diffusion weights: "seedvr2/3b", "flashvsr/turbo", "supir/v0Q".
+static async Task<int> GetDiffusionAsync(string[] ids)
+{
+    int fails = 0;
+    foreach (var id in ids)
+    {
+        var parts = id.Split('/');
+        var kind = parts[0].ToLowerInvariant() switch { "seedvr2" => EngineKind.SeedVR2, "flashvsr" => EngineKind.FlashVsr, _ => EngineKind.Supir };
+        var m = DiffusionCatalog.Get(kind, parts.ElementAtOrDefault(1) ?? "");
+        if (m is null) { Console.WriteLine($"FAIL {id}: unknown model"); fails++; continue; }
+        try
+        {
+            string last = "";
+            await DiffusionCatalog.EnsureAsync(m, (stage, f) => { if (stage != last) { last = stage; Console.WriteLine("     " + stage); } }, CancellationToken.None);
+            Console.WriteLine($"PASS {m.Label} -> {DiffusionCatalog.WeightsFolder(kind)}");
+        }
+        catch (Exception ex) { Console.WriteLine($"FAIL {id}: {ex.Message}"); fails++; }
+    }
+    return fails == 0 ? 0 : 1;
 }
 
 sealed class SyncProgress(Action<JobProgress> action) : IProgress<JobProgress>

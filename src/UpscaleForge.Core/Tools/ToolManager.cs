@@ -135,6 +135,7 @@ public sealed class ToolManager
     {
         if (def.Source == ToolSourceKind.MartinRiedlFFmpeg) return await FindLatestMacFFmpegAsync(ct);
         if (def.Source == ToolSourceKind.PythonTorch) return await PythonInstaller.FindLatestAsync(_settings, ct);
+        if (def.Source == ToolSourceKind.PythonSource) return PythonSourceInstaller.Latest(def);
 
         var releases = await _gh.GetReleasesAsync(def.Repo, def.ReleaseScanDepth, ct);
         foreach (var pattern in def.Assets)
@@ -195,6 +196,11 @@ public sealed class ToolManager
         if (def.Source == ToolSourceKind.PythonTorch)
         {
             status.Installed = await PythonInstaller.InstallAsync(def, latest, _settings, progress, ct);
+            return;
+        }
+        if (def.Source == ToolSourceKind.PythonSource)
+        {
+            status.Installed = await PythonSourceInstaller.InstallAsync(def, latest, _settings, progress, ct);
             return;
         }
 
@@ -292,6 +298,8 @@ public sealed class ToolManager
     {
         var path = PathOf(id);
         if (path is null) return "";
+        if (ToolCatalog.Get(id) is { Source: ToolSourceKind.PythonSource } src)
+            return $"{src.Repo} @ {GetInstalled(src)?.Version} (runs in the private Python)";
         var args = id switch
         {
             ToolCatalog.FFmpeg => new List<string> { "-hide_banner", "-version" },

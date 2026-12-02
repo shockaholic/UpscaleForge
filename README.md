@@ -90,6 +90,37 @@ only accepts tensors and plain data, so a model file cannot run code.
 Speed varies a lot by architecture. 1080p → 4K on an M6 (32 GB), fp16: Compact ≈ 12 fps, SPAN ≈ 3.5 fps,
 OmniSR ≈ 0.1 fps. Pick Compact / SPAN for long videos and the transformers (DAT, HAT, OmniSR...) for images.
 
+### Diffusion engines
+
+| Engine | Models | Scales | For | Weights |
+|---|---|---|---|---|
+| [SeedVR2](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) (Apache-2.0) | 3B; 7B and 7B sharp on 64 GB+ Macs | 2-4 | video restoration, images | 7.3 GB (3B), 17 GB (7B) |
+| [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus) (Apache-2.0) | Turbo, Base | 2-4 | low-resolution video | 7 GB |
+| [SUPIR](https://github.com/Fanghua-Yu/SUPIR) (**non-commercial**) | v0Q (quality), v0F (fidelity) | 1, 2, 4 | photo restoration | 9.6 GB (with SDXL) |
+
+These are optional tools in the Tools tab (category *Diffusion*): the upstream Python code at a pinned commit,
+plus its packages pip-installed into the app's Python. No ComfyUI. The weights download from Hugging Face at
+pinned revisions the first time a model is used and are checked against their SHA-256 (`Models/Diffusion`).
+The upstream code targets CUDA, so `uf_diffusion_worker.py` patches it at run time for the Apple GPU:
+CUDA calls become MPS or no-ops, float64 maths moves to the CPU, xformers attention becomes SDPA, FlashVSR's block-sparse
+attention becomes a gather-based SDPA (same result as dense, a fraction of the memory) and SUPIR's text encoders
+are adapted to current open_clip / transformers. The commits are pinned because the patches are written against them.
+SUPIR's licence only allows non-commercial use; the Tools tab says so before it is installed.
+
+SeedVR2 picks its batch (4n+1 frames) from the unified memory and the output size, and VAE tiles of 512 px below
+64 GB (1024 above). Measured on an M6 (32 GB):
+
+| Job | Speed | Peak memory |
+|---|---|---|
+| SeedVR2 3B, 480p → 720p, batch 13 | 0.2 fps | 18 GB |
+| SeedVR2 3B, 540p → 1080p, batch 5 | 0.07 fps | 16 GB |
+| FlashVSR+ Turbo, 256p → 512p | ≈ 1 fps | 15 GB |
+| FlashVSR+ Turbo, 540p → 1080p | 0.03 fps | 21 GB |
+| SUPIR v0Q, 30 steps, 1.5 MP | ≈ 90 s per image | 22 GB |
+
+They are for short clips and single photos, not feature-length video; FlashVSR+ is practical up to about 720p on a Mac.
+Diffusion output can contain invented detail. Use the GAN / PyTorch engines when faithfulness matters.
+
 ### Video pipeline
 
 ```
@@ -130,7 +161,7 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.3.0 out      # UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.4.0 out      # UpscaleForge.app + zip
 ```
 
 ### Tests
@@ -143,6 +174,9 @@ tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --getmodel 2x-Digi
 sh testmedia/make-clips.sh "$HOME/Library/Application Support/UpscaleForge/Tools" testmedia/clips
 sh testmedia/run-tests.sh gpu     # every engine on the Mac's GPU
 sh testmedia/run-tests.sh cpu     # what CI runs: Real-CUGAN, RealSR, RIFE and PyTorch on the CPU
+tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --install seedvr2 flashvsr supir
+tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke --getdiffusion seedvr2/3b flashvsr/turbo supir/v0Q
+sh testmedia/run-tests.sh diffusion   # SeedVR2, FlashVSR+, SUPIR (about 24 GB of weights; 32 GB Mac or more)
 ```
 
 `run-tests.sh` checks each output's resolution, frame count, audio, subtitles and chapters, and runs a
@@ -163,4 +197,4 @@ app bundle, smoke-launches it and attaches the zip to tagged releases. Run the G
    OpenModelDB model browser, in-memory streaming video pipeline.
 3. ✅ RIFE / CAIN / DAIN interpolation, RealSR, SRMD, persistent batch queue, presets by unified memory size.
    (Anime4KCPP has no macOS release; it would need building from source.)
-4. SeedVR2, FlashVSR and SUPIR in the app's own Python (no ComfyUI); large variants offered only with enough memory.
+4. ✅ SeedVR2, FlashVSR+ and SUPIR in the app's own Python (no ComfyUI); large variants offered only with enough memory.

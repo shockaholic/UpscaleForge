@@ -59,7 +59,10 @@ public static class VideoUpscaler
         {
             Source = input,
             ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
-                : torch ? StreamChunkFrames(src.Fps) : AutoChunkFrames(outW, outH),
+                : torch ? StreamChunkFrames(src.Fps)
+                : upscale && DiffusionCatalog.IsDiffusion(ctx.Engine.Engine) ? DiffusionCatalog.ChunkFrames(ctx.Engine.Engine,
+                    DiffusionCatalog.SeedVr2Batch(Hardware.MacHardware.MemoryGB, ctx.Engine.Model, outW, outH))
+                : AutoChunkFrames(outW, outH),
         };
         // Only whole, existing segments count; anything after the first gap is redone.
         int valid = 0;
@@ -391,7 +394,9 @@ public static class VideoUpscaler
         }
         var spec = EngineCatalog.BuildCommand(ctx.Engine, inDir, outDir, "png");
         if (chunk.Index == 0 || chunk.Index % 50 == 0) ctx.Log(spec.CommandLine);
-        await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct);
+        bool diffusion = DiffusionCatalog.IsDiffusion(ctx.Engine.Engine);
+        await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct,
+            diffusion ? line => { if (chunk.Index == 0 && (line.StartsWith("NOTE ") || line.StartsWith("WARNING "))) ctx.Log(line); } : null);
         int want = chunk.Frames + (chunk.Lookahead ? 1 : 0);
         int got = Directory.GetFiles(outDir, "*.png").Length;
         if (got != want)

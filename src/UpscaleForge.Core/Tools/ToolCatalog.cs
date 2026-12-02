@@ -1,6 +1,6 @@
 namespace UpscaleForge.Core.Tools;
 
-public enum ToolCategory { Support, Engine, Interpolation, Python }
+public enum ToolCategory { Support, Engine, Interpolation, Python, Diffusion }
 
 public enum ToolSourceKind
 {
@@ -10,6 +10,8 @@ public enum ToolSourceKind
     MartinRiedlFFmpeg,
     /// <summary>python-build-standalone CPython with PyTorch + spandrel from PyPI.</summary>
     PythonTorch,
+    /// <summary>Python source from GitHub at a pinned commit, plus PyPI packages installed into the private Python.</summary>
+    PythonSource,
 }
 
 public sealed class ToolDefinition
@@ -39,6 +41,15 @@ public sealed class ToolDefinition
 
     /// <summary>Releases known to be broken on Apple Silicon; the newest release not listed here is used.</summary>
     public HashSet<string> ExcludeTags { get; init; } = [];
+
+    /// <summary>PythonSource: the commit the app's run-time patches were tested with (the newest is not taken on purpose).</summary>
+    public string Commit { get; init; } = "";
+    /// <summary>PythonSource: packages pip installs into the private Python (never torch itself).</summary>
+    public string[] PipPackages { get; init; } = [];
+    /// <summary>PythonSource: packages installed with --no-deps (their full dependency list is only for training).</summary>
+    public string[] PipNoDeps { get; init; } = [];
+    /// <summary>PythonSource: modules that must import afterwards.</summary>
+    public string[] CheckImports { get; init; } = [];
 }
 
 /// <summary>
@@ -57,6 +68,9 @@ public static class ToolCatalog
     public const string Rife = "rife";
     public const string Cain = "cain";
     public const string Dain = "dain";
+    public const string SeedVR2 = "seedvr2";
+    public const string FlashVsr = "flashvsr";
+    public const string Supir = "supir";
 
     public static IReadOnlyList<ToolDefinition> All { get; } =
     [
@@ -138,6 +152,40 @@ public static class ToolCatalog
             Folder = "Python", Executable = "python3", Source = ToolSourceKind.PythonTorch,
             Homepage = "https://github.com/chaiNNer-org/spandrel",
             Notes = "Private Python 3.13 (python-build-standalone) with PyTorch on the Apple GPU (MPS) and spandrel, which loads OpenModelDB models. About 1 GB.",
+        },
+        new()
+        {
+            Id = SeedVR2, Name = "SeedVR2 (diffusion, PyTorch)", Category = ToolCategory.Diffusion, Optional = true,
+            Folder = "SeedVR2", Executable = "inference_cli.py", Source = ToolSourceKind.PythonSource,
+            Repo = "numz/ComfyUI-SeedVR2_VideoUpscaler", Commit = "f7362118d67db1045f4374428a0f5c814c7d0b7a",
+            PipPackages = ["omegaconf", "diffusers", "peft", "rotary_embedding_torch", "opencv-python-headless", "gguf", "psutil", "tqdm"],
+            CheckImports = ["omegaconf", "diffusers", "peft", "rotary_embedding_torch", "cv2", "gguf"],
+            Homepage = "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
+            Notes = "ByteDance's one-step diffusion video restorer (Apache-2.0), run in the private Python on the Apple GPU. " +
+                    "Very slow but the most detailed result. Models (3B: 7.3 GB, 7B: 17 GB) download on first use.",
+        },
+        new()
+        {
+            Id = FlashVsr, Name = "FlashVSR+ (diffusion, PyTorch)", Category = ToolCategory.Diffusion, Optional = true,
+            Folder = "FlashVSR", Executable = "run_stream.py", Source = ToolSourceKind.PythonSource,
+            Repo = "OpenImagingLab/FlashVSR_Plus", Commit = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a",
+            PipPackages = ["einops", "imageio", "imageio-ffmpeg", "opencv-python-headless", "safetensors", "tqdm"],
+            CheckImports = ["imageio", "imageio_ffmpeg", "cv2", "einops"],
+            Homepage = "https://github.com/OpenImagingLab/FlashVSR_Plus",
+            Notes = "Streaming diffusion video upscaler (Apache-2.0). Its sparse-attention kernels are CUDA-only, so on a Mac it " +
+                    "uses PyTorch attention: practical up to about 720p output. Models (7 GB each) download on first use.",
+        },
+        new()
+        {
+            Id = Supir, Name = "SUPIR (diffusion, PyTorch)", Category = ToolCategory.Diffusion, Optional = true,
+            Folder = "SUPIR", Executable = "CKPT_PTH.py", Source = ToolSourceKind.PythonSource,
+            Repo = "Fanghua-Yu/SUPIR", Commit = "bda91af2000042f8bedfec8897d92917e67c1d88",
+            PipPackages = ["open_clip_torch", "pytorch_lightning", "kornia", "scipy", "torchsde", "torchdiffeq", "transformers", "omegaconf"],
+            PipNoDeps = ["k-diffusion"],
+            CheckImports = ["open_clip", "pytorch_lightning", "kornia", "scipy", "torchsde", "transformers", "omegaconf"],
+            Homepage = "https://github.com/Fanghua-Yu/SUPIR",
+            Notes = "SDXL-based photo restoration for images. NON-COMMERCIAL licence (SupPixel): personal use only, not for images " +
+                    "that are sold or used to train models. Models (SDXL 6.9 GB + SUPIR 2.7 GB) download on first use.",
         },
     ];
 

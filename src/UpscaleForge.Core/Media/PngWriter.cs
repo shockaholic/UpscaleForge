@@ -12,6 +12,20 @@ public sealed class PngWriter
     static readonly byte[] Signature = [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A];
     static readonly uint[] CrcTable = BuildCrcTable();
 
+    /// <summary>Width and height from a PNG's IHDR chunk, or null if the file is not a PNG.</summary>
+    public static (int Width, int Height)? ReadSize(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            Span<byte> h = stackalloc byte[24];
+            if (fs.Read(h) != 24 || !h[..8].SequenceEqual(Signature)) return null;
+            return (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(h[16..20]),
+                    System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(h[20..24]));
+        }
+        catch { return null; }
+    }
+
     readonly int _width, _height;
     readonly byte[] _ihdr;
     readonly byte[] _idat;     // zlib stream of filter byte + row for every row

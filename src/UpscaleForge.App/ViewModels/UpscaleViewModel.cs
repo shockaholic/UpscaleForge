@@ -42,6 +42,7 @@ public partial class UpscaleViewModel : ObservableObject
         _tileSize = _engine.TileSize;
         _tta = _engine.Tta;
         _fp16 = _engine.Fp16;
+        _steps = _engine.Steps;
         _selectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
         _selectedImageFormat = _output.ImageFormat;
         _selectedContainer = _output.Container;
@@ -173,9 +174,17 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private bool _hasNoise;
     [ObservableProperty] private bool _fp16;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNcnn))]
+    [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(CanPickScale))]
     private bool _isTorch;
-    public bool IsNcnn => !IsTorch;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(TileHint))]
+    private bool _isDiffusion;
+    [ObservableProperty] private int _steps;
+    public bool IsNcnn => !IsTorch && !IsDiffusion;
+    /// <summary>A spandrel model's scale is fixed; every other engine offers a choice.</summary>
+    public bool CanPickScale => !IsTorch;
+    public bool IsSupir => _engine.Engine == EngineKind.Supir;
+    public string TileHint => IsDiffusion ? "VAE tile; 0 = by memory (512 below 64 GB)" : "0 = automatic";
     [ObservableProperty] private string _engineWarning = "";
 
     public string EngineDescription => SelectedEngine.Description;
@@ -218,6 +227,7 @@ public partial class UpscaleViewModel : ObservableObject
     partial void OnTileSizeChanged(int value) => _engine.TileSize = Math.Max(0, value);
     partial void OnTtaChanged(bool value) => _engine.Tta = value;
     partial void OnFp16Changed(bool value) => _engine.Fp16 = value;
+    partial void OnStepsChanged(int value) => _engine.Steps = Math.Max(0, value);
 
     /// <summary>Selects the PyTorch engine with a model from the Models tab.</summary>
     public void SelectTorchModel(string fileName)
@@ -248,6 +258,8 @@ public partial class UpscaleViewModel : ObservableObject
             SelectedEngine = info;
 
             IsTorch = info.IsTorch;
+            IsDiffusion = info.IsDiffusion;
+            OnPropertyChanged(nameof(IsSupir));
             var models = info.Models;
             if (!Models.Select(m => m.Id).SequenceEqual(models.Select(m => m.Id))) Replace(Models, models);
             var model = Models.FirstOrDefault(m => m.Id == _engine.Model);
@@ -262,7 +274,7 @@ public partial class UpscaleViewModel : ObservableObject
 
             var gpus = new List<GpuOption>
             {
-                info.IsTorch ? new("auto", "Apple GPU (PyTorch MPS)") : new("auto", "Auto (Apple GPU via Metal)"),
+                info.IsTorch || info.IsDiffusion ? new("auto", "Apple GPU (PyTorch MPS)") : new("auto", "Auto (Apple GPU via Metal)"),
             };
             if (info.SupportsCpu) gpus.Add(new("cpu", "CPU (slow)"));
             Replace(GpuOptions, gpus);
@@ -284,6 +296,17 @@ public partial class UpscaleViewModel : ObservableObject
         }
         if (interp is { Enabled: true, SkipUpscale: true }) { EngineWarning = ""; return; }
         var info = EngineCatalog.Get(_engine.Engine);
+        if (info.IsDiffusion)
+        {
+            var dm = DiffusionCatalog.Get(info.Kind, _engine.Model);
+            EngineWarning = ToolManager.PathOf(ToolCatalog.Python) is null
+                ? $"{info.Name} runs in the app's Python: install \"Python + PyTorch + spandrel\" and {ToolCatalog.Get(info.ToolId).Name} in the Tools tab."
+                : ToolManager.PathOf(info.ToolId) is null ? $"{ToolCatalog.Get(info.ToolId).Name} is not installed yet. Open the Tools tab and click Install."
+                : dm is not null && !DiffusionCatalog.IsDownloaded(dm)
+                    ? $"The first file downloads the {dm.Label} weights ({DiffusionCatalog.MissingBytes(dm) / 1e9:0.0} GB) from Hugging Face."
+                : "";
+            return;
+        }
         EngineWarning = ToolManager.PathOf(info.ToolId) is null
             ? info.IsTorch ? "Python + PyTorch is not installed yet. Open the Tools tab and click Install."
                 : $"{info.Name} is not installed yet. Open the Tools tab and click Install."

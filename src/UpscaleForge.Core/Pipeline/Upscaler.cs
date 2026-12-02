@@ -52,6 +52,15 @@ public static class Upscaler
         EngineCatalog.Normalize(ctx.Engine);
         var engine = EngineCatalog.Get(ctx.Engine.Engine);
         ToolManager.Require(ToolCatalog.FFmpeg);
+        if (engine.IsDiffusion)
+        {
+            if (ToolManager.PathOf(ToolCatalog.Python) is null)
+                throw new InvalidOperationException($"{engine.Name} runs in the app's Python: install \"Python + PyTorch + spandrel\" in the Tools tab.");
+            if (engine.VideoOnly && kind == MediaKind.Image)
+                throw new NotSupportedException($"{engine.Name} is a video model; images are skipped. Use SeedVR2 or SUPIR for images.");
+            if (engine.ImageOnly && kind == MediaKind.Video)
+                throw new NotSupportedException($"{engine.Name} is an image model; videos are skipped. Use SeedVR2 or FlashVSR+ for video.");
+        }
         if (!engine.IsTorch && ToolManager.PathOf(engine.ToolId) is null)
             throw new InvalidOperationException($"{engine.Name} is not installed. Install it in the Tools tab.");
         if (engine.IsTorch && ToolManager.PathOf(engine.ToolId) is null)
@@ -60,6 +69,17 @@ public static class Upscaler
             throw new InvalidOperationException("No PyTorch model selected. Download one in the Models tab.");
         if (EngineCatalog.MissingModelFile(ctx.Engine) is { } missing)
             throw new FileNotFoundException($"{engine.Name} has no model file for this combination: {missing}");
+
+        if (engine.IsDiffusion)
+        {
+            var dm = DiffusionCatalog.Get(ctx.Engine.Engine, ctx.Engine.Model)
+                     ?? throw new InvalidOperationException($"{engine.Name}: unknown model {ctx.Engine.Model}.");
+            if (!DiffusionCatalog.IsDownloaded(dm))
+            {
+                ctx.Log($"Downloading {dm.Label} weights ({DiffusionCatalog.MissingBytes(dm) / 1e9:0.0} GB) to {DiffusionCatalog.WeightsFolder(dm.Engine)}");
+                await DiffusionCatalog.EnsureAsync(dm, (stage, f) => ctx.Progress?.Report(new(0, $"{stage}: {f:P0}")), ct);
+            }
+        }
 
         TorchModelInfo? torch = null;
         if (engine.IsTorch)
@@ -78,6 +98,9 @@ public static class Upscaler
             ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model} ({torch.Architecture}, x{torch.Scale}), " +
                     $"{(ctx.Engine.Gpu == "cpu" ? "CPU" : "GPU (MPS)")}, {(ctx.Engine.Fp16 && torch.SupportsHalf && ctx.Engine.Gpu != "cpu" ? "fp16" : "fp32")}" +
                     (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : ""));
+        else if (engine.IsDiffusion)
+            ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, Apple GPU (MPS)" +
+                    (ctx.Engine.Engine == EngineKind.Supir ? $", {(ctx.Engine.Steps > 0 ? ctx.Engine.Steps : 50)} steps" : ""));
         else
             ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, " +
                     $"denoise {EngineCatalog.NoiseLabel(ctx.Engine.Engine, ctx.Engine.Noise)}, GPU {ctx.Engine.Gpu}" +
@@ -146,6 +169,7 @@ public static class ImageUpscaler
             ctx.Log(spec.CommandLine);
             await Upscaler.RunToolAsync(spec, EngineCatalog.Get(ctx.Engine.Engine).Name, ctx.Log, ct, line =>
             {
+                if (line.StartsWith("NOTE ") || line.StartsWith("WARNING ")) ctx.Log(line);
                 // The engines print "12.34%" per tile.
                 if (line.EndsWith('%') && double.TryParse(line.TrimEnd('%'), System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out var pct))

@@ -3,7 +3,7 @@ using UpscaleForge.Core.Tools;
 
 namespace UpscaleForge.Core.Engines;
 
-public enum EngineKind { RealEsrgan, RealCugan, Waifu2x, PyTorch, RealSr, Srmd }
+public enum EngineKind { RealEsrgan, RealCugan, Waifu2x, PyTorch, RealSr, Srmd, SeedVR2, FlashVsr, Supir }
 
 /// <summary>What the user picked on the engine panel. Persisted in settings and part of the video resume key.</summary>
 public sealed class EngineSettings
@@ -22,6 +22,8 @@ public sealed class EngineSettings
     public string Threads { get; set; } = "";
     /// <summary>PyTorch only: half precision on the GPU when the architecture supports it (about twice as fast).</summary>
     public bool Fp16 { get; set; } = true;
+    /// <summary>SUPIR only: sampling steps; 0 = its default (50).</summary>
+    public int Steps { get; set; }
 }
 
 /// <summary>One model of an engine and the scale / denoise combinations it ships files for.</summary>
@@ -49,6 +51,10 @@ public sealed class EngineInfo
     public string Description { get; init; } = "";
     public EngineModel? Model(string id) => Models.FirstOrDefault(m => m.Id == id);
     public bool IsTorch => Kind == EngineKind.PyTorch;
+    public bool IsDiffusion => DiffusionCatalog.IsDiffusion(Kind);
+    /// <summary>FlashVSR+ is a video model; SUPIR is an image model.</summary>
+    public bool VideoOnly { get; init; }
+    public bool ImageOnly { get; init; }
     public override string ToString() => Name;
 }
 
@@ -120,7 +126,37 @@ public static class EngineCatalog
                           "The scale is fixed by the model. Get models in the Models tab.",
             ModelSource = TorchModels,
         },
+        new()
+        {
+            Kind = EngineKind.SeedVR2, Name = "SeedVR2 (diffusion)", ToolId = ToolCatalog.SeedVR2,
+            Description = "One-step diffusion restoration from ByteDance: rebuilds fine detail in old or soft video and photos, " +
+                          "with frames processed in batches for temporal consistency. Very slow (about 0.1-0.2 fps at 720p-1080p " +
+                          "on an M-series GPU). The 7B models need 64 GB. Weights download on first use.",
+            ModelSource = () => DiffusionModels(EngineKind.SeedVR2, [2, 3, 4]),
+        },
+        new()
+        {
+            Kind = EngineKind.FlashVsr, Name = "FlashVSR+ (diffusion)", ToolId = ToolCatalog.FlashVsr, VideoOnly = true,
+            Description = "Streaming diffusion video upscaler. On a Mac it runs without its CUDA sparse-attention kernels: " +
+                          "about 1 fps at 512p output, much slower at 1080p. Videos only. Weights download on first use.",
+            ModelSource = () => DiffusionModels(EngineKind.FlashVsr, [2, 3, 4]),
+        },
+        new()
+        {
+            Kind = EngineKind.Supir, Name = "SUPIR (diffusion, images)", ToolId = ToolCatalog.Supir, ImageOnly = true,
+            Description = "SDXL-based photo restoration: strong on damaged or very low-quality photos; can invent detail. " +
+                          "About 1.5 min per image at 50 steps. Images only. Non-commercial licence. Weights (9.6 GB) download on first use.",
+            ModelSource = () => DiffusionModels(EngineKind.Supir, [1, 2, 4]),
+        },
     ];
+
+    static IReadOnlyList<EngineModel> DiffusionModels(EngineKind kind, int[] scales) =>
+        DiffusionCatalog.For(kind, Hardware.MacHardware.MemoryGB).Select(m => new EngineModel
+        {
+            Id = m.Id,
+            Label = m.Label + (DiffusionCatalog.IsDownloaded(m) ? "" : $"  (downloads {DiffusionCatalog.MissingBytes(m) / 1e9:0.0} GB)"),
+            Options = scales.ToDictionary(sc => sc, _ => Array.Empty<int>()),
+        }).ToList();
 
     /// <summary>Usable models in the Models folder; the model's own scale is the only option.</summary>
     static IReadOnlyList<EngineModel> TorchModels() =>
@@ -154,6 +190,11 @@ public static class EngineCatalog
             if (s.Gpu != "cpu") s.Gpu = "auto";
             return;
         }
+        if (info.IsDiffusion)
+        {
+            s.Tta = false;
+            s.Gpu = "auto";
+        }
         var model = info.Model(s.Model) ?? info.Models[0];
         s.Model = model.Id;
         if (!model.Options.ContainsKey(s.Scale))
@@ -171,6 +212,9 @@ public static class EngineCatalog
         EngineKind.PyTorch => SafeTag(Path.GetFileNameWithoutExtension(s.Model)),
         EngineKind.RealSr => $"realsr-{s.Model.Replace("models-", "")}-x{s.Scale}",
         EngineKind.Srmd => $"srmd-x{s.Scale}-n{s.Noise}",
+        EngineKind.SeedVR2 => $"seedvr2-{s.Model}-x{s.Scale}",
+        EngineKind.FlashVsr => $"flashvsr-{s.Model}-x{s.Scale}",
+        EngineKind.Supir => $"supir-{s.Model}-x{s.Scale}",
         EngineKind.RealCugan => $"realcugan-{s.Model.Replace("models-", "")}-x{s.Scale}-n{s.Noise}",
         _ => $"waifu2x-{s.Model.Replace("models-", "").Replace("_anime_style_art_rgb", "-anime")}-x{s.Scale}-n{s.Noise}",
     };
@@ -188,6 +232,7 @@ public static class EngineCatalog
     public static ProcessSpec BuildCommand(EngineSettings s, string input, string output, string format)
     {
         var info = Get(s.Engine);
+        if (info.IsDiffusion) return DiffusionCommand(s, input, output);
         var exe = ToolManager.Require(info.ToolId);
         var dir = Path.GetDirectoryName(exe)!;
         var args = new List<string> { "-i", input, "-o", output, "-s", s.Scale.ToString(), "-f", format };
@@ -213,9 +258,45 @@ public static class EngineCatalog
         return new ProcessSpec { FileName = exe, Args = args, WorkingDirectory = dir };
     }
 
+    /// <summary>
+    /// The diffusion worker in the private Python. A folder input is one video chunk: the SeedVR2 batch size follows
+    /// from the frame size and the Mac's memory.
+    /// </summary>
+    static ProcessSpec DiffusionCommand(EngineSettings s, string input, string output)
+    {
+        var python = ToolManager.Require(ToolCatalog.Python);
+        var marker = ToolManager.Require(DiffusionCatalog.ToolOf(s.Engine));
+        var code = Path.GetDirectoryName(marker)!;
+        if (s.Engine == EngineKind.FlashVsr) code = Path.GetDirectoryName(code)!; // run_stream.py sits in inference/
+        int mem = Hardware.MacHardware.MemoryGB;
+        int batch = 1;
+        if (Directory.Exists(input) && s.Engine == EngineKind.SeedVR2)
+        {
+            var first = Directory.EnumerateFiles(input, "*.png").Order(StringComparer.Ordinal).FirstOrDefault();
+            if (first is not null && Media.PngWriter.ReadSize(first) is { } size)
+                batch = DiffusionCatalog.SeedVr2Batch(mem, s.Model, size.Width * s.Scale, size.Height * s.Scale);
+        }
+        var script = PythonInstaller.WorkerScript("uf_diffusion_worker.py");
+        return new ProcessSpec
+        {
+            FileName = python,
+            Args =
+            [
+                script, "--engine", DiffusionCatalog.WorkerName(s.Engine), "--code", code,
+                "--weights", DiffusionCatalog.WeightsFolder(s.Engine), "--model", s.Model, "--scale", s.Scale.ToString(),
+                "--input", input, "--output", output, "--batch", batch.ToString(),
+                "--tile", (s.TileSize > 0 ? s.TileSize : DiffusionCatalog.VaeTile(mem)).ToString(),
+                "--steps", (s.Steps > 0 ? s.Steps : 50).ToString(),
+            ],
+            WorkingDirectory = Path.GetDirectoryName(script),
+            Environment = PythonInstaller.Environment(),
+        };
+    }
+
     /// <summary>The model file the engine will load, so a missing model is reported before a long job starts.</summary>
     public static string? MissingModelFile(EngineSettings s)
     {
+        if (DiffusionCatalog.IsDiffusion(s.Engine)) return null; // weights are downloaded when the job starts
         if (s.Engine == EngineKind.PyTorch)
             return File.Exists(ModelLibrary.PathOf(s.Model)) ? null : ModelLibrary.PathOf(s.Model);
         var exe = ToolManager.PathOf(Get(s.Engine).ToolId);

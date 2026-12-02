@@ -106,7 +106,7 @@
                     </Grid>
                     <Grid ColumnDefinitions="110,*">
                       <TextBlock Text="Scale" Classes="label" />
-                      <ComboBox Grid.Column="1" ItemsSource="{Binding Scales}" SelectedItem="{Binding SelectedScale}" IsEnabled="{Binding IsNcnn}">
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Scales}" SelectedItem="{Binding SelectedScale}" IsEnabled="{Binding CanPickScale}">
                         <ComboBox.ItemTemplate>
                           <DataTemplate x:DataType="x:Int32">
                             <TextBlock Text="{Binding StringFormat='{}{0}x'}" />
@@ -125,7 +125,12 @@
                     <Grid ColumnDefinitions="110,100,*">
                       <TextBlock Text="Tile size" Classes="label" />
                       <NumericUpDown Grid.Column="1" Value="{Binding TileSize}" Minimum="0" Maximum="2048" Increment="32" FormatString="0" />
-                      <TextBlock Grid.Column="2" Text="0 = automatic" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
+                      <TextBlock Grid.Column="2" Text="{Binding TileHint}" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,100,*" IsVisible="{Binding IsSupir}">
+                      <TextBlock Text="Steps" Classes="label" />
+                      <NumericUpDown Grid.Column="1" Value="{Binding Steps}" Minimum="0" Maximum="200" Increment="5" FormatString="0" />
+                      <TextBlock Grid.Column="2" Text="0 = 50 (fewer is faster, less detail)" Classes="dim" VerticalAlignment="Center" Margin="8,0,0,0" />
                     </Grid>
                     <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" IsVisible="{Binding IsNcnn}" />
                     <CheckBox Content="Half precision (fp16, about 2x faster; ignored by models that need fp32)" IsChecked="{Binding Fp16}" IsVisible="{Binding IsTorch}" />

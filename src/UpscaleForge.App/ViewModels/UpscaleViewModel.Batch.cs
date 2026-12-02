@@ -272,6 +272,7 @@ public partial class UpscaleViewModel
         _tileSize = _engine.TileSize; OnPropertyChanged(nameof(TileSize));
         _tta = _engine.Tta; OnPropertyChanged(nameof(Tta));
         _fp16 = _engine.Fp16; OnPropertyChanged(nameof(Fp16));
+        _steps = _engine.Steps; OnPropertyChanged(nameof(Steps));
         RebuildEngineOptions();
         OnPropertyChanged(nameof(EngineDescription));
         _interpEnabled = Interp.Enabled; OnPropertyChanged(nameof(InterpEnabled));

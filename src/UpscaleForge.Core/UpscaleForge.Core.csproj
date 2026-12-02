@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources/uf_torch_worker.py" LogicalName="UpscaleForge.Core.Resources.uf_torch_worker.py" />
+    <EmbeddedResource Include="Resources/uf_diffusion_worker.py" LogicalName="UpscaleForge.Core.Resources.uf_diffusion_worker.py" />
   </ItemGroup>
 
 </Project>
