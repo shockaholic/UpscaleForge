@@ -33,6 +33,15 @@ if (args.Length > 0 && args[0] == "--pngcheck") return await PngCheckAsync();
 if (args.Length > 1 && args[0] == "--getmodel") return await GetModelsAsync(args[1..]);
 if (args.Length > 1 && args[0] == "--getdiffusion") return await GetDiffusionAsync(args[1..]);
 if (args.Length > 0 && args[0] == "--omdb") return await OmdbStatsAsync();
+if (args.Length > 1 && args[0] == "--link")
+{
+    // Same steps as the Models tab's "Add from link".
+    var m = await OpenModelDb.ResolveLinkAsync(args[1], CancellationToken.None);
+    var file = await OpenModelDb.DownloadAsync(m, null, CancellationToken.None);
+    var local = ModelLibrary.Find(file);
+    Console.WriteLine($"{file}: {local?.Summary}");
+    return local is { Usable: true } ? 0 : 1;
+}
 if (args.Length > 0 && args[0] == "--presets")
 {
     foreach (var p in Presets.All())
@@ -194,6 +203,38 @@ static int SelfTest()
         && pvs[0].Seconds == 20 && pvs[0].Tag == "realesrgan-av3-x2_rife-v4.6-2x" && pvs[0].Label(24000 / 1001.0) == "2:49 +20s · realesrgan-av3-x2_rife-v4.6-2x");
     Directory.Delete(Path.Combine(Path.GetTempPath(), "uf-selftest-pv"), true);
 
+    // output size
+    OutputSettings Res(string id, ResizeFit fit = ResizeFit.Fit, int cw = 0, int ch = 0) => new() { Resolution = id, Fit = fit, CustomWidth = cw, CustomHeight = ch };
+    double dvdSar = 8 / 9.0;
+    Check("size: engine scale = no plan", OutputResolution.Plan(Res("model"), 720, 480, dvdSar) is null);
+    var fhd = OutputResolution.Plan(Res("1920x1080"), 720, 480, dvdSar)!;
+    Check("size: anamorphic DVD fits 1080p as 4:3 square pixels", fhd is { Width: 1440, Height: 1080, SquarePixels: true } && Math.Abs(fhd.NeededScale(720, 480) - 2.25) < 1e-9);
+    var crop = OutputResolution.Plan(Res("1920x1080", ResizeFit.Crop), 720, 480, dvdSar)!;
+    Check("size: crop covers then cuts", crop is { Width: 1920, Height: 1080, ScaledWidth: 1920, ScaledHeight: 1440 }
+        && crop.Filter(2160, 1440) == "scale=1920:1440:flags=lanczos+accurate_rnd+full_chroma_int,crop=1920:1080:0:180");
+    var pad = OutputResolution.Plan(Res("1920x1080", ResizeFit.Pad), 720, 480, dvdSar)!;
+    Check("size: pad centres with even bars", pad.Filter(2160, 1440)!.EndsWith(",pad=1920:1080:240:0:black"));
+    Check("size: factor sizes keep the pixel aspect", OutputResolution.Plan(Res("2x"), 720, 480, dvdSar) is { Width: 1440, Height: 960, SquarePixels: false }
+        && OutputResolution.Plan(Res("original"), 720, 480, dvdSar)!.Filter(1440, 960) is { } of && of.StartsWith("scale=720:480")
+        && OutputResolution.Plan(Res("2x"), 720, 480, dvdSar)!.Filter(1440, 960) is null);
+    Check("size: custom with one side follows the aspect", OutputResolution.Plan(Res("custom", cw: 0, ch: 1080), 1920, 800, 1) is { Width: 2592, Height: 1080 }
+        && OutputResolution.Plan(Res("custom", cw: 1001, ch: 0), 1920, 1080, 1) is { Width: 1002, Height: 564 });
+    var ps2 = new EngineSettings { Engine = EngineKind.RealEsrgan, Model = "realesr-animevideov3", Scale = 2 };
+    EngineCatalog.PickScale(ps2, 2.25);
+    var ps3 = new EngineSettings { Engine = EngineKind.RealEsrgan, Model = "realesr-animevideov3", Scale = 2 };
+    EngineCatalog.PickScale(ps3, 9);
+    var ps4 = new EngineSettings { Engine = EngineKind.Waifu2x, Model = "models-cunet", Scale = 2, Noise = -1 };
+    EngineCatalog.PickScale(ps4, 1);
+    var ps5 = new EngineSettings { Engine = EngineKind.RealCugan, Model = "models-se", Scale = 2, Noise = 1 };
+    EngineCatalog.PickScale(ps5, 3);
+    Check("size: engine scale = smallest that reaches the size, else the largest", ps2.Scale == 3 && ps3.Scale == 4);
+    Check("size: scales without the denoise level are skipped or the level moves", ps4.Scale == 2 && ps4.Noise == -1
+        && ps5.Scale == 3 && ps5.Noise is 0 or 3);
+    Check("size: resize goes before the colour conversion", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, sd, false, fhd, 2160, 1440))
+        .Contains("-vf scale=1440:1080:flags=lanczos+accurate_rnd+full_chroma_int,scale=out_color_matrix=bt709"));
+    Check("omdb: links resolve to a model file", OpenModelDb.ResolveLinkAsync("https://github.com/a/b/releases/download/v1/4x-Foo.safetensors", CancellationToken.None)
+        .GetAwaiter().GetResult() is { Id: "4x-Foo", FileName: "4x-Foo.safetensors", Unsupported: null, DownloadUrl: not null });
+
     var dir = Path.Combine(Path.GetTempPath(), "uf-selftest");
     Directory.CreateDirectory(dir);
     var png = Path.Combine(dir, "size.png");
@@ -286,6 +327,10 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Container = Enum.Parse<VideoContainer>(Get("container", "Mkv"), true),
         ImageFormat = Enum.Parse<ImageFormat>(Get("format", "Png"), true),
         ChunkFrames = int.Parse(Get("chunk", "0")),
+        Resolution = Get("res", OutputResolution.Model),
+        CustomWidth = int.Parse(Get("cw", "0")),
+        CustomHeight = int.Parse(Get("ch", "0")),
+        Fit = Enum.Parse<ResizeFit>(Get("fit", "Fit"), true),
     };
     InterpolationSettings? interp = null;
     if (Get("interp", "") is { Length: > 0 } ie)

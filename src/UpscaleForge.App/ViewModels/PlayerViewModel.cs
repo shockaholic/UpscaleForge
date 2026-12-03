@@ -89,12 +89,15 @@ public partial class PlayerViewModel : ObservableObject
     public IReadOnlyList<CompareMode> CompareModes { get; } = Enum.GetValues<CompareMode>();
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCompare), nameof(CompareStart), nameof(CompareEnd))]
+    [NotifyPropertyChangedFor(nameof(HasCompare), nameof(CompareStart), nameof(CompareEnd), nameof(ProcessedAspect))]
     [NotifyCanExecuteChangedFor(nameof(RevealCompareCommand))]
     private CompareOption? _selectedCompare;
     [ObservableProperty] private CompareMode _compareMode = CompareMode.Split;
 
     public bool HasCompare => SelectedCompare is { IsNone: false };
+    /// <summary>Display aspect of the compared file (0 until it is probed).</summary>
+    public double ProcessedAspect => SelectedCompare is { IsNone: false, Info: { Width: > 0, Height: > 0 } ci }
+        ? ci.Width * ci.PixelAspect / ci.Height : 0;
     /// <summary>The source frames the selected preview covers (highlighted on the timeline), or -1.</summary>
     public long CompareStart => SelectedCompare is { IsNone: false, Preview: not null } c ? c.StartFrame : -1;
     public long CompareEnd => SelectedCompare is { IsNone: false, Preview: { } p } c && Info is { } m
@@ -113,7 +116,7 @@ public partial class PlayerViewModel : ObservableObject
     {
         try { c.Info = await Task.Run(() => MediaProbe.ProbeAsync(c.Path)); }
         catch (Exception ex) { Overlay = "Cannot read " + System.IO.Path.GetFileName(c.Path) + ": " + ex.Message; return; }
-        if (SelectedCompare == c) Refresh();
+        if (SelectedCompare == c) { OnPropertyChanged(nameof(ProcessedAspect)); Refresh(); }
     }
 
     // ------------------------------------------------------------------ preview encodes

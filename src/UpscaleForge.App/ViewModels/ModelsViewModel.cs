@@ -220,6 +220,65 @@ public partial class ModelsViewModel : ObservableObject
         finally { item.Downloading = false; }
     }
 
+    // ------------------------------------------------------------------ add from link
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddFromLinkCommand))]
+    private string _link = "";
+    [ObservableProperty] private string _linkMessage = "";
+    [ObservableProperty] private bool _linkBusy;
+    [ObservableProperty] private double _linkProgress;
+
+    bool CanAddFromLink() => !string.IsNullOrWhiteSpace(Link) && !LinkBusy;
+
+    /// <summary>An openmodeldb.info page (catalog entry, checksum verified) or a direct model file link.</summary>
+    [RelayCommand(CanExecute = nameof(CanAddFromLink))]
+    private async Task AddFromLink()
+    {
+        if (ToolManager.PathOf(ToolCatalog.Python) is null)
+        {
+            LinkMessage = "Install \"Python + PyTorch\" in the Tools tab first (it checks every model after download).";
+            return;
+        }
+        LinkBusy = true;
+        AddFromLinkCommand.NotifyCanExecuteChanged();
+        LinkProgress = 0;
+        LinkMessage = "Looking up the link…";
+        try
+        {
+            var model = await Task.Run(() => OpenModelDb.ResolveLinkAsync(Link, CancellationToken.None));
+            if (model.Unsupported is { } why) { LinkMessage = $"{model.Name}: not supported ({why})."; return; }
+            if (model.DownloadUrl is null)
+            {
+                LinkMessage = $"{model.Name} is only on a site that needs a browser. Open {model.ManualUrl}, download it there and use Add files….";
+                return;
+            }
+            var item = _all.FirstOrDefault(i => i.Model.LinkUrl is null && i.Id == model.Id);
+            if (item is not null) { Search = ""; Selected = item; }
+            LinkMessage = $"Downloading {model.Name}…";
+            var progress = new Progress<(long Done, long Total)>(p => LinkProgress = p.Total > 0 ? p.Done * 100.0 / p.Total : 0);
+            var file = await Task.Run(() => OpenModelDb.DownloadAsync(model, progress, CancellationToken.None));
+            var local = ModelLibrary.Find(file);
+            LinkMessage = local is { Usable: true }
+                ? $"Added {file} ({local.Summary}). Select it under Installed and click Use for upscaling."
+                : $"Saved {file}, but {local?.Summary ?? "it could not be checked"}.";
+            if (item is not null) item.Installed = true;
+            Link = "";
+            _main.Status = $"Added {file}.";
+            _main.Upscale.RefreshModels();
+            SelectedInstalled = Installed.FirstOrDefault(m => m.FileName == file);
+        }
+        catch (Exception ex)
+        {
+            LinkMessage = ex.Message;
+        }
+        finally
+        {
+            LinkBusy = false;
+            AddFromLinkCommand.NotifyCanExecuteChanged();
+        }
+    }
+
     [RelayCommand]
     private void OpenWebPage(CatalogItemViewModel? item)
     {

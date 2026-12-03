@@ -168,6 +168,23 @@ resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 640 1 engine=RealCugan scal
 [ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 640 1 engine=PyTorch model=$TM $G
 resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
 
+# Output size: the engine scale is picked per file, FFmpeg resizes; fixed sizes get square pixels.
+# size <file> <width>x<height> <sar>
+size() {
+  f="${OUTDIR:-$O}/$1"
+  got=$("$FP" -v error -select_streams v:0 -show_entries stream=width,height,sample_aspect_ratio -of csv=p=0:s=x "$f" 2>/dev/null)
+  [ "$got" = "$2x$3" ] && echo "  check ok   $1: $got" || echo "  CHECK FAILED $1: '$got' (want $2x$3)"
+}
+echo "output size:"
+run size_dvd_480p_fit    $C/dvd.mpg engine=RealCugan $G res=640x480 codec=FFV1
+size 'dvd_realcugan-se-x2-n-1_640x480.mkv' 640x480 1:1
+run size_clip_720p_crop  $C/sd_clip.mkv engine=RealCugan $G res=1280x720 fit=Crop chunk=40
+size 'sd_clip_realcugan-se-x4-n-1_1280x720.mkv' 1280x720 1:1
+run size_clip_original   $C/sd_clip.mkv engine=RealCugan $G noise=1 res=original
+size 'sd_clip_realcugan-se-x2-n1_320x180.mkv' 320x180 1:1
+run size_alpha_pad       $C/alpha.png engine=RealCugan $G res=custom cw=500 ch=500 fit=Pad
+size 'alpha_realcugan-se-x3-n-1_500x500.png' 500x500 1:1
+
 # Player: frame-exact seeks (MPEG-PS with open GOPs, MKV) and a preview encode that starts on the chosen frame.
 echo "player:"
 $X --grab $C/dvd.mpg 0 1 14 15 44 45 88 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'

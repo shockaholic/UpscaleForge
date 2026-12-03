@@ -15,6 +15,11 @@ public sealed class OutputSettings
     public int ChunkFrames { get; set; }
     /// <summary>Open finished videos in Vidz for the x265 / AV1 encode.</summary>
     public bool SendToVidz { get; set; }
+    /// <summary>Final size: an <see cref="OutputResolution.Options"/> id ("model" = whatever the engine outputs).</summary>
+    public string Resolution { get; set; } = OutputResolution.Model;
+    public int CustomWidth { get; set; } = 1920;
+    public int CustomHeight { get; set; } = 1080;
+    public ResizeFit Fit { get; set; } = ResizeFit.Fit;
 
     /// <summary>FFV1 and lossless HEVC are stored in MKV; MOV is only offered for ProRes.</summary>
     public VideoContainer EffectiveContainer => VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? Container : VideoContainer.Mkv;
@@ -57,16 +62,18 @@ public static class VideoCodecs
     /// Video filter + encoder options for one segment, reading the engine's RGB frames. With
     /// <paramref name="highBitDepth"/> (PyTorch's 16-bit output) the lossless RGB codecs store 10 bits per channel.
     /// </summary>
-    public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src, bool highBitDepth = false)
+    public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src, bool highBitDepth = false,
+        ResizePlan? resize = null, int inW = 0, int inH = 0)
     {
         var matrix = OutputMatrix(src);
         var tag = matrix == "bt2020" ? "bt2020nc" : "bt709";
         var prim = matrix == "bt2020" ? "bt2020" : "bt709";
-        var sar = src.SampleAspect.Replace(':', '/');
+        var sar = resize is { SquarePixels: true } ? "1" : src.SampleAspect.Replace(':', '/');
+        var pre = resize?.Filter(inW, inH) is { } rf ? rf + "," : "";
         var args = new List<string>();
         if (IsRgb(codec))
         {
-            args.AddRange(["-vf", $"setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}"]);
+            args.AddRange(["-vf", $"{pre}setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}"]);
             args.AddRange(codec == VideoCodec.FFV1
                 ? ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"]
                 : ["-c:v", "libx265", "-preset", "medium", "-x265-params", "lossless=1:log-level=error"]);
@@ -75,7 +82,7 @@ public static class VideoCodecs
         else
         {
             bool hq = codec == VideoCodec.ProRes422HQ;
-            args.AddRange(["-vf", $"scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,setsar={sar},format={(hq ? "yuv422p10le" : "yuv444p10le")}"]);
+            args.AddRange(["-vf", $"{pre}scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,setsar={sar},format={(hq ? "yuv422p10le" : "yuv444p10le")}"]);
             args.AddRange(["-c:v", "prores_ks", "-profile:v", hq ? "3" : "4", "-vendor", "apl0"]);
             args.AddRange(["-color_primaries", prim, "-color_trc", "bt709", "-colorspace", tag, "-color_range", "tv"]);
         }

@@ -40,10 +40,21 @@ public static class Upscaler
         }
         if (kind == MediaKind.Image && ctx.Interpolation is { Enabled: true, SkipUpscale: true })
             throw new NotSupportedException("Interpolation only (no upscaling) applies to videos; images are skipped.");
+        ResizePlan? resize = null;
+        if (ctx.Output.Resolution != OutputResolution.Model)
+        {
+            var probe = await MediaProbe.ProbeAsync(input, ct);
+            resize = OutputResolution.Plan(ctx.Output, probe.Width, probe.Height, probe.PixelAspect);
+            if (resize is not null && interp is not { SkipUpscale: true })
+            {
+                EngineCatalog.Normalize(ctx.Engine);
+                EngineCatalog.PickScale(ctx.Engine, resize.NeededScale(probe.Width, probe.Height));
+            }
+        }
         if (interp is { SkipUpscale: true })
         {
             ToolManager.Require(ToolCatalog.FFmpeg);
-            var outOnly = OutputPath(input, ctx.OutputDirectory, InterpolationCatalog.Tag(interp), ctx.Output.VideoExtension);
+            var outOnly = OutputPath(input, ctx.OutputDirectory, InterpolationCatalog.Tag(interp) + (resize is null ? "" : "_" + resize.Tag), ctx.Output.VideoExtension);
             ctx.Log($"{Path.GetFileName(input)} -> {outOnly}");
             ctx.Log($"Interpolation only: {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model}, {interp.Multiplier}x frame rate");
             return await VideoUpscaler.RunAsync(input, outOnly, ctx, ct);
@@ -91,7 +102,8 @@ public static class Upscaler
         }
 
         var ext = kind == MediaKind.Image ? ctx.Output.ImageExtension : ctx.Output.VideoExtension;
-        var tag = EngineCatalog.Tag(ctx.Engine) + (interp is null ? "" : "_" + InterpolationCatalog.Tag(interp));
+        var tag = EngineCatalog.Tag(ctx.Engine) + (interp is null ? "" : "_" + InterpolationCatalog.Tag(interp))
+                  + (resize is null ? "" : "_" + resize.Tag);
         var output = OutputPath(input, ctx.OutputDirectory, tag, ext);
         ctx.Log($"{Path.GetFileName(input)} -> {output}");
         if (torch is not null)
@@ -106,10 +118,19 @@ public static class Upscaler
                     $"denoise {EngineCatalog.NoiseLabel(ctx.Engine.Engine, ctx.Engine.Noise)}, GPU {ctx.Engine.Gpu}" +
                     (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : "") + (ctx.Engine.Tta ? ", TTA" : ""));
 
+        if (resize is not null)
+            ctx.Log($"Output size {resize.Describe}: the engine runs at x{ctx.Engine.Scale}, then FFmpeg resizes with Lanczos.");
+
+        if (kind == MediaKind.Image)
+        {
+            var done = torch is not null
+                ? await TorchImageUpscaler.RunAsync(input, output, torch, ctx, ct)
+                : await ImageUpscaler.RunAsync(input, output, ctx, ct);
+            if (resize is not null) await OutputResolution.ResizeImageAsync(done, resize, ctx.Log, ct);
+            return done;
+        }
         return kind switch
         {
-            MediaKind.Image when torch is not null => await TorchImageUpscaler.RunAsync(input, output, torch, ctx, ct),
-            MediaKind.Image => await ImageUpscaler.RunAsync(input, output, ctx, ct),
             MediaKind.Video => await VideoUpscaler.RunAsync(input, output, ctx, ct),
             _ => throw new NotSupportedException("Not an image or video file: " + input),
         };

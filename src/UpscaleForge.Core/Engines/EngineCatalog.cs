@@ -180,6 +180,24 @@ public static class EngineCatalog
     };
 
     /// <summary>Brings a settings object back to a valid model / scale / noise combination.</summary>
+    /// <summary>
+    /// For a fixed output size: the smallest scale of the model that reaches <paramref name="needed"/> (so FFmpeg only
+    /// shrinks), else its largest. A scale that keeps the chosen denoise level wins; otherwise the level moves to the
+    /// nearest one that exists at the chosen scale. PyTorch models have one fixed scale.
+    /// </summary>
+    public static void PickScale(EngineSettings s, double needed)
+    {
+        var info = Get(s.Engine);
+        if (info.IsTorch || info.Model(s.Model) is not { } model) return;
+        var scales = model.Scales.ToList();
+        if (scales.Count == 0) return;
+        var keepsNoise = scales.Where(sc => model.NoiseFor(sc) is var n && (n.Length == 0 || n.Contains(s.Noise))).ToList();
+        int? Reaching(List<int> pool) => pool.Where(sc => sc >= needed - 1e-6).Select(sc => (int?)sc).Min();
+        s.Scale = Reaching(keepsNoise) ?? Reaching(scales) ?? scales.Max();
+        var noise = model.NoiseFor(s.Scale);
+        if (noise.Length > 0 && !noise.Contains(s.Noise)) s.Noise = noise.OrderBy(n => Math.Abs(n - s.Noise)).First();
+    }
+
     public static void Normalize(EngineSettings s)
     {
         var info = Get(s.Engine);

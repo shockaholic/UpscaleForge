@@ -14,6 +14,11 @@ public sealed class Preset
     public EngineSettings Engine { get; set; } = new();
     public InterpolationSettings Interpolation { get; set; } = new();
     public VideoCodec? Codec { get; set; }
+    /// <summary>Output size (<see cref="OutputSettings.Resolution"/>); null = leave the current one.</summary>
+    public string? Resolution { get; set; }
+    public int CustomWidth { get; set; }
+    public int CustomHeight { get; set; }
+    public ResizeFit Fit { get; set; }
     /// <summary>OpenModelDB model the PyTorch engine needs; downloaded the first time the preset is applied.</summary>
     public string OmdbModelId { get; set; } = "";
     public bool BuiltIn { get; set; }
@@ -101,6 +106,10 @@ public static class Presets
         Engine = Json.Clone(s.Engine),
         Interpolation = Json.Clone(s.Interpolation),
         Codec = s.Output.VideoCodec,
+        Resolution = s.Output.Resolution,
+        CustomWidth = s.Output.CustomWidth,
+        CustomHeight = s.Output.CustomHeight,
+        Fit = s.Output.Fit,
     };
 
     /// <summary>Copies a preset into the settings. A PyTorch preset's model may still need downloading (see OmdbModelId).</summary>
@@ -109,6 +118,12 @@ public static class Presets
         Json.CopyInto(p.Engine, s.Engine);
         Json.CopyInto(p.Interpolation, s.Interpolation);
         if (p.Codec is { } c) s.Output.VideoCodec = c;
+        if (p.Resolution is { } r)
+        {
+            s.Output.Resolution = r;
+            if (p.CustomWidth > 0 || p.CustomHeight > 0) { s.Output.CustomWidth = p.CustomWidth; s.Output.CustomHeight = p.CustomHeight; }
+            s.Output.Fit = p.Fit;
+        }
         s.Preset = p.Name;
     }
 

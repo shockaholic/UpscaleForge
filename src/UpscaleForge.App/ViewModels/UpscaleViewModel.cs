@@ -12,6 +12,7 @@ using UpscaleForge.Core.Tools;
 namespace UpscaleForge.App.ViewModels;
 
 public sealed record NoiseOption(int Value, string Label) { public override string ToString() => Label; }
+public sealed record FitOption(ResizeFit Fit, string Label) { public override string ToString() => Label; }
 public sealed record CodecOption(VideoCodec Codec, string Label) { public override string ToString() => Label; }
 public sealed record GpuOption(string Value, string Label) { public override string ToString() => Label; }
 
@@ -48,6 +49,7 @@ public partial class UpscaleViewModel : ObservableObject
         _selectedContainer = _output.Container;
         _chunkFrames = _output.ChunkFrames;
         _sendToVidz = _output.SendToVidz;
+        LoadResolution();
         _outputDirectory = main.Settings.DefaultOutputDirectory;
         RebuildEngineOptions();
         LoadInterpolation();
@@ -266,7 +268,7 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private bool _hasNoise;
     [ObservableProperty] private bool _fp16;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(CanPickScale))]
+    [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(CanPickScale), nameof(ResolutionHint))]
     private bool _isTorch;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(TileHint))]
@@ -274,7 +276,7 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private int _steps;
     public bool IsNcnn => !IsTorch && !IsDiffusion;
     /// <summary>A spandrel model's scale is fixed; every other engine offers a choice.</summary>
-    public bool CanPickScale => !IsTorch;
+    public bool CanPickScale => !IsTorch && !HasOutputSize;
     public bool IsSupir => _engine.Engine == EngineKind.Supir;
     public string TileHint => IsDiffusion ? "VAE tile; 0 = by memory (512 below 64 GB)" : "0 = automatic";
     [ObservableProperty] private string _engineWarning = "";
@@ -414,6 +416,47 @@ public partial class UpscaleViewModel : ObservableObject
         target.Clear();
         foreach (var i in list) target.Add(i);
     }
+
+    // ------------------------------------------------------------------ output size
+
+    public IReadOnlyList<ResolutionOption> Resolutions { get; } = OutputResolution.Options;
+    public IReadOnlyList<FitOption> Fits { get; } = OutputResolution.Fits.Select(f => new FitOption(f.Fit, f.Label)).ToList();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOutputSize), nameof(IsCustomResolution), nameof(ShowFit), nameof(CanPickScale), nameof(ResolutionHint))]
+    private ResolutionOption _selectedResolution = OutputResolution.Options[0];
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ShowFit))] private int _customWidth;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ShowFit))] private int _customHeight;
+    [ObservableProperty] private FitOption? _selectedFit;
+
+    public bool HasOutputSize => SelectedResolution.Id != OutputResolution.Model;
+    public bool IsCustomResolution => SelectedResolution.Id == OutputResolution.Custom;
+    /// <summary>Fit / crop / pad only matter for a fixed box (custom with one side 0 keeps the aspect by itself).</summary>
+    public bool ShowFit => SelectedResolution.Width > 0 || (IsCustomResolution && CustomWidth > 0 && CustomHeight > 0);
+    public string ResolutionHint => SelectedResolution.Id switch
+    {
+        OutputResolution.Model => "",
+        OutputResolution.Original => "Same size as the source: the engine upscales, then the result is scaled back down (cleaner detail, same resolution).",
+        _ when SelectedResolution.Factor > 0 => $"{SelectedResolution.Factor}x the source size, pixel aspect kept.",
+        OutputResolution.Custom => "Width or height 0 = follow the source's aspect ratio. Square pixels.",
+        _ => "Square pixels; DVD-style anamorphic sources are corrected.",
+    } + (HasOutputSize ? (IsTorch ? " The PyTorch model's own scale runs first; FFmpeg (Lanczos) resizes the rest."
+        : " The engine runs at the smallest scale that reaches the size; FFmpeg (Lanczos) resizes the rest.") : "");
+
+    void LoadResolution()
+    {
+        // Read everything first: each setter writes back into _output.
+        var (res, w, h, fit) = (_output.Resolution, _output.CustomWidth, _output.CustomHeight, _output.Fit);
+        SelectedResolution = OutputResolution.Get(res);
+        CustomWidth = w;
+        CustomHeight = h;
+        SelectedFit = Fits.FirstOrDefault(f => f.Fit == fit) ?? Fits[0];
+    }
+
+    partial void OnSelectedResolutionChanged(ResolutionOption value) { if (value is not null) _output.Resolution = value.Id; }
+    partial void OnCustomWidthChanged(int value) => _output.CustomWidth = Math.Max(0, value);
+    partial void OnCustomHeightChanged(int value) => _output.CustomHeight = Math.Max(0, value);
+    partial void OnSelectedFitChanged(FitOption? value) { if (value is not null) _output.Fit = value.Fit; }
 
     // ------------------------------------------------------------------ output panel
 

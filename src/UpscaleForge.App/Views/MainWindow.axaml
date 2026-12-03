@@ -133,7 +133,7 @@
                     </StackPanel>
                     <Panel>
                       <v:FrameView Original="{Binding OriginalFrame}" Processed="{Binding ProcessedFrame}" Version="{Binding FrameVersion}"
-                                   Mode="{Binding CompareMode}" PixelAspect="{Binding PixelAspect}" />
+                                   Mode="{Binding CompareMode}" PixelAspect="{Binding PixelAspect}" ProcessedAspect="{Binding ProcessedAspect}" />
                       <TextBlock Text="{Binding Overlay}" Foreground="White" Background="#99000000" Padding="8,4" Margin="8"
                                  HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                  IsVisible="{Binding Overlay, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -192,6 +192,22 @@
                         </ComboBox.ItemTemplate>
                       </ComboBox>
                     </Grid>
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Output size" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Resolutions}" SelectedItem="{Binding SelectedResolution}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,100,Auto,100,*" IsVisible="{Binding IsCustomResolution}">
+                      <TextBlock Text="Custom" Classes="label" />
+                      <NumericUpDown Grid.Column="1" Value="{Binding CustomWidth}" Minimum="0" Maximum="16384" Increment="2" FormatString="0" ToolTip.Tip="Width (0 = from height)" />
+                      <TextBlock Grid.Column="2" Text="×" VerticalAlignment="Center" Margin="6,0" />
+                      <NumericUpDown Grid.Column="3" Value="{Binding CustomHeight}" Minimum="0" Maximum="16384" Increment="2" FormatString="0" ToolTip.Tip="Height (0 = from width)" />
+                    </Grid>
+                    <Grid ColumnDefinitions="110,*" IsVisible="{Binding ShowFit}">
+                      <TextBlock Text="Aspect" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Fits}" SelectedItem="{Binding SelectedFit}" />
+                    </Grid>
+                    <TextBlock Text="{Binding ResolutionHint}" Classes="dim" TextWrapping="Wrap"
+                               IsVisible="{Binding HasOutputSize}" />
                     <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
                       <TextBlock Text="Denoise" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />
@@ -342,6 +358,15 @@
                   <Button Content="Refresh catalog" Command="{Binding RefreshCommand}" />
                 </StackPanel>
               </Grid>
+              <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBox Text="{Binding Link}" Watermark="Paste an openmodeldb.info model page, or a .pth / .safetensors link (GitHub, Hugging Face, Google Drive)…" />
+                  <Button Grid.Column="1" Content="Add from link" Command="{Binding AddFromLinkCommand}" Margin="6,0,0,0" />
+                </Grid>
+                <ProgressBar Value="{Binding LinkProgress}" Maximum="100" Height="4" MinWidth="0" IsVisible="{Binding LinkBusy}" />
+                <TextBlock Text="{Binding LinkMessage}" TextWrapping="Wrap" Foreground="{DynamicResource SystemAccentColor}"
+                           IsVisible="{Binding LinkMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
               <Grid DockPanel.Dock="Top" ColumnDefinitions="*,90,170,170" Margin="0,0,0,6">
                 <TextBox Text="{Binding Search}" Watermark="Search name, author, description, tags…" />
                 <ComboBox Grid.Column="1" ItemsSource="{Binding ScaleFilters}" SelectedItem="{Binding ScaleFilter}" Margin="6,0,0,0" HorizontalAlignment="Stretch" ToolTip.Tip="Scale" />

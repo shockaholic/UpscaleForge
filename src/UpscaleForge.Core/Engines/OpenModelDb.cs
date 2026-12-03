@@ -41,7 +41,9 @@ public sealed class OmdbModel
             .OrderBy(r => OpenModelDb.PickUrl(r.Urls) is null ? 1 : 0)
             .ThenBy(r => r.Type == "safetensors" ? 0 : 1)
             .FirstOrDefault();
-    public string? DownloadUrl => PyTorch is { } r ? OpenModelDb.PickUrl(r.Urls) : null;
+    public string? DownloadUrl => LinkUrl ?? (PyTorch is { } r ? OpenModelDb.PickUrl(r.Urls) : null);
+    /// <summary>A model file link the user pasted (not from the catalog): downloaded as it is.</summary>
+    public string? LinkUrl { get; init; }
     /// <summary>A page to open in the browser when the file is only on Mega, OneDrive, Mediafire...</summary>
     public string? ManualUrl => PyTorch?.Urls.FirstOrDefault();
     public string WebPage => "https://openmodeldb.info/models/" + Id;
@@ -223,6 +225,38 @@ public static class OpenModelDb
         return url;
     }
 
+    static readonly Regex OmdbPage = new(@"openmodeldb\.info/models/(?<id>[^/?#\s]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// A pasted link as a downloadable model: an openmodeldb.info model page (looked up in the catalog, refreshed once
+    /// when the id is new), or a direct file link (GitHub, Hugging Face, Google Drive, any https file).
+    /// </summary>
+    public static async Task<OmdbModel> ResolveLinkAsync(string link, CancellationToken ct)
+    {
+        link = link.Trim();
+        var page = OmdbPage.Match(link);
+        if (page.Success)
+        {
+            var id = Uri.UnescapeDataString(page.Groups["id"].Value);
+            var model = (await LoadAsync(false, ct)).Models.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase))
+                        ?? (await LoadAsync(true, ct)).Models.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+            return model ?? throw new InvalidOperationException($"\"{id}\" is not in the OpenModelDB catalog.");
+        }
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+            throw new InvalidOperationException("Paste an openmodeldb.info model page or a direct https link to a .pth / .safetensors file.");
+        if (Regex.IsMatch(uri.Host, @"mega\.nz|mediafire|1drv|onedrive|pcloud|proton|icedrive|1fichier", RegexOptions.IgnoreCase))
+            throw new InvalidOperationException($"{uri.Host} needs a browser. Download the file there, then add it with Add files….");
+        var stem = Path.GetFileNameWithoutExtension(uri.AbsolutePath);
+        var ext = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
+        if (GDriveFile.IsMatch(link) || stem.Length == 0) stem = "model-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(link)))[..8].ToLowerInvariant();
+        stem = new string(stem.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
+        return new OmdbModel
+        {
+            Id = stem, Name = stem, LinkUrl = link,
+            Resources = [new OmdbResource { Platform = "pytorch", Type = ext is ".safetensors" ? "safetensors" : ext is ".pt" ? "pt" : "pth", Urls = [link] }],
+        };
+    }
+
     /// <summary>
     /// Downloads a model into the Models folder, checks its SHA-256, unpacks it when it came as a .zip, and has
     /// spandrel inspect it. Returns the model's file name.
@@ -243,6 +277,11 @@ public static class OpenModelDb
                 if (resp.Content.Headers.ContentType?.MediaType is "text/html")
                     throw new InvalidOperationException($"The download link returned a web page instead of the file (Google Drive quota or a removed file?). Try {model.WebPage}");
                 long total = resp.Content.Headers.ContentLength ?? res.Size;
+                // Google Drive and similar links have no extension; the server's file name says .pth or .safetensors.
+                var served = resp.Content.Headers.ContentDisposition?.FileNameStar ?? resp.Content.Headers.ContentDisposition?.FileName;
+                if (model.LinkUrl is not null && served is not null
+                    && ModelLibrary.Extensions.Contains(Path.GetExtension(served.Trim('"')).ToLowerInvariant()))
+                    target = Path.ChangeExtension(target, Path.GetExtension(served.Trim('"')).ToLowerInvariant());
                 await using var src = await resp.Content.ReadAsStreamAsync(ct);
                 await using var dst = File.Create(tmp);
                 var buf = new byte[1 << 20];
@@ -275,7 +314,7 @@ public static class OpenModelDb
             if (ModelLibrary.Extensions.Contains(ext) && ext != Path.GetExtension(target)) target = Path.ChangeExtension(target, ext);
             File.Move(file, target, true);
             var name = Path.GetFileName(target);
-            ModelLibrary.SetSource(name, new ModelSource
+            if (model.LinkUrl is null) ModelLibrary.SetSource(name, new ModelSource
             {
                 Id = model.Id, Name = model.Name, Author = model.Author, License = model.License,
                 Description = model.Description, Tags = model.Tags,

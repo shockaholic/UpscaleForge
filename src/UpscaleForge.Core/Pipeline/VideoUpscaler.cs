@@ -44,7 +44,9 @@ public static class VideoUpscaler
         bool upscale = interp?.SkipUpscale != true;
         int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
-        ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH} {VideoCodecs.Label(ctx.Output.VideoCodec)}" +
+        var resize = OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect);
+        var resized = resize is not null && resize.Filter(outW, outH) is not null ? $" -> resized to {resize.Describe}" : "";
+        ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH}{resized} {VideoCodecs.Label(ctx.Output.VideoCodec)}" +
                 (interp is null ? "" : $", {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model} {interp.Multiplier}x frame rate " +
                                        $"({src.Fps:0.###} -> {src.Fps * interp.Multiplier:0.###} fps)"));
         bool torch = upscale && ctx.Engine.Engine == EngineKind.PyTorch;
@@ -182,6 +184,8 @@ public static class VideoUpscaler
         var fi = new FileInfo(input);
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
+        if (ctx.Output.Resolution != OutputResolution.Model)
+            key += $"|{ctx.Output.Resolution}|{ctx.Output.CustomWidth}x{ctx.Output.CustomHeight}|{ctx.Output.Fit}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16].ToLowerInvariant();
         var stem = new string(Path.GetFileNameWithoutExtension(input).Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').Take(40).ToArray());
         return $"{stem}-{hash}";
@@ -338,7 +342,8 @@ public static class VideoUpscaler
                         "-hide_banner", "-nostdin", "-loglevel", "error",
                         "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", $"{outW}x{outH}", "-framerate", src.FrameRate, "-i", "pipe:0",
                     };
-                    args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true));
+                    args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true,
+                        OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), outW, outH));
                     args.AddRange(["-y", encTmp]);
                     var encSpec = new ProcessSpec { FileName = ffmpeg, Args = args };
                     if (index == state.Completed) ctx.Log(encSpec.CommandLine);
@@ -474,7 +479,9 @@ public static class VideoUpscaler
             "-framerate", interp ? InterpolationCatalog.MultiplyRate(src.FrameRate, ctx.Interpolation!.Multiplier) : src.FrameRate,
             "-start_number", "1", "-i", interp ? Path.Combine(chunk.Dir, "interp", "%08d.png") : Path.Combine(chunk.Dir, "out", "f%08d.png"),
         };
-        args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src));
+        int scale = ctx.Interpolation is { Enabled: true, SkipUpscale: true } ? 1 : ctx.Engine.Scale;
+        args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, false,
+            OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), src.Width * scale, src.Height * scale));
         args.AddRange(["-y", tmp]);
         var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
         if (chunk.Index == 0) ctx.Log(spec.CommandLine);

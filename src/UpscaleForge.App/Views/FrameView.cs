@@ -20,16 +20,19 @@ public sealed class FrameView : Control
     public static readonly StyledProperty<int> VersionProperty = AvaloniaProperty.Register<FrameView, int>(nameof(Version));
     public static readonly StyledProperty<CompareMode> ModeProperty = AvaloniaProperty.Register<FrameView, CompareMode>(nameof(Mode));
     public static readonly StyledProperty<double> PixelAspectProperty = AvaloniaProperty.Register<FrameView, double>(nameof(PixelAspect), 1);
+    /// <summary>Display aspect (width / height) of the processed file; 0 = the source's. Differs after a resize to square pixels.</summary>
+    public static readonly StyledProperty<double> ProcessedAspectProperty = AvaloniaProperty.Register<FrameView, double>(nameof(ProcessedAspect));
 
     public Bitmap? Original { get => GetValue(OriginalProperty); set => SetValue(OriginalProperty, value); }
     public Bitmap? Processed { get => GetValue(ProcessedProperty); set => SetValue(ProcessedProperty, value); }
     public int Version { get => GetValue(VersionProperty); set => SetValue(VersionProperty, value); }
     public CompareMode Mode { get => GetValue(ModeProperty); set => SetValue(ModeProperty, value); }
     public double PixelAspect { get => GetValue(PixelAspectProperty); set => SetValue(PixelAspectProperty, value); }
+    public double ProcessedAspect { get => GetValue(ProcessedAspectProperty); set => SetValue(ProcessedAspectProperty, value); }
 
     static FrameView()
     {
-        AffectsRender<FrameView>(OriginalProperty, ProcessedProperty, VersionProperty, ModeProperty, PixelAspectProperty);
+        AffectsRender<FrameView>(OriginalProperty, ProcessedProperty, VersionProperty, ModeProperty, PixelAspectProperty, ProcessedAspectProperty);
         FocusableProperty.OverrideDefaultValue<FrameView>(true);
         ClipToBoundsProperty.OverrideDefaultValue<FrameView>(true);
     }
@@ -48,9 +51,17 @@ public sealed class FrameView : Control
     /// <summary>The size the image is laid out at: the processed frame's when there is one, so both line up.</summary>
     Size Reference()
     {
-        var b = Processed ?? Original;
-        if (b is null) return default;
-        return new Size(b.PixelSize.Width * Math.Max(0.1, PixelAspect), b.PixelSize.Height);
+        var o = Original;
+        if (Processed is { } p)
+        {
+            // The processed file may have another pixel aspect (resized to square pixels): lay it out by its display shape.
+            double da = ProcessedAspect > 0 ? ProcessedAspect
+                : o is not null ? o.PixelSize.Width * Math.Max(0.1, PixelAspect) / o.PixelSize.Height
+                : p.PixelSize.Width / (double)p.PixelSize.Height;
+            return new Size(p.PixelSize.Height * da, p.PixelSize.Height);
+        }
+        if (o is null) return default;
+        return new Size(o.PixelSize.Width * Math.Max(0.1, PixelAspect), o.PixelSize.Height);
     }
 
     double FitScale(Size r) => r.Width <= 0 ? 1 : Math.Min(Bounds.Width / r.Width, Bounds.Height / r.Height);

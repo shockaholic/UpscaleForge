@@ -279,5 +279,6 @@ public partial class UpscaleViewModel
         _skipUpscale = Interp.SkipUpscale; OnPropertyChanged(nameof(SkipUpscale));
         RebuildInterpOptions();
         SelectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
+        LoadResolution();
     }
 }

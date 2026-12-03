@@ -33,6 +33,13 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   *Save current settings as…* adds your own (`Settings/presets.json`).
 - **Engine**: engine, model, scale, denoise, device, tile size, TTA. Only combinations the engine ships model
   files for are offered.
+- **Output size**: *Engine scale* (whatever the model outputs), *Original*, *2x* / *4x*, 640×480, 768×576, 720p,
+  1080p, 1440p, 4K, 8K or a custom width × height (0 on one side follows the source's shape). The engine then runs
+  at the smallest of its scales that reaches the size (a 720×480 DVD to 1080p runs at 3x), and FFmpeg resizes the
+  rest with Lanczos. Fixed sizes come out with square pixels, so anamorphic DVDs get their real shape (1440×1080
+  for 4:3). When the source's shape differs from the box: *Fit inside*, *Crop to fill*, *Pad with black bars*
+  (transparent for images with alpha) or *Stretch*. *Original* upscales and scales back down, for cleaner detail at
+  the same size. The size is added to the file name (`name_realesrgan-av3-x3_1440x1080.mkv`) and saved in presets.
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Output**: output folder (default: next to the source), image format (PNG / WebP / JPEG), video codec and container.
@@ -64,6 +71,10 @@ architecture and tag, read the details, and **Download**. Files are checked agai
 loaded once by spandrel to read the architecture and scale. **Use for upscaling** selects the model on the Upscale
 tab. *Add files…* takes `.pth` / `.safetensors` files you already have. Models only offered on Mega, OneDrive,
 Mediafire etc. are marked *Browser only*: open the download page, then add the file.
+**Add from link** takes a pasted openmodeldb.info model page (for example a model added to the site after the
+catalog was cached; the catalog is refreshed when the id is new) or a direct `.pth` / `.safetensors` link on GitHub,
+Hugging Face, Google Drive or any https server. Every architecture spandrel supports (ESRGAN, Compact, SPAN, DAT,
+HAT, SwinIR, OmniSR, PLKSR, RCAN, ...) runs, whether or not the model is on OpenModelDB.
 
 **Stop** keeps finished video chunks: pressing **Start** again resumes from the next chunk. The queue (order,
 states, outputs) is saved in `Settings/queue.json` after every change, so it comes back after quitting or a crash;
@@ -182,7 +193,7 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.5.0 out      # UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.6.0 out      # UpscaleForge.app + zip
 ```
 
 ### Tests
@@ -208,6 +219,8 @@ Other harness commands: `--omdb` (catalog summary), `--models` (inspect the Mode
 `UPSCALEFORGE_SCREENSHOT=/tmp/shot` renders every tab to PNGs and quits (`UPSCALEFORGE_AUTOSTART=1` runs the
 saved queue first; `UPSCALEFORGE_SCREENSHOT_PLAYER=<video>:<frame>[:preview]` also opens that video in the player,
 optionally presses *Preview*, renders each compare mode and times two seconds of playback).
+`--upscale <file> res=1920x1080 fit=Crop` (or `res=custom cw=1000 ch=0`) sets the output size;
+`--link <url>` adds a model the way *Add from link* does.
 `--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
 makes a preview encode.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
@@ -225,3 +238,4 @@ app bundle, smoke-launches it and attaches the zip to tagged releases. Run the G
    (Anime4KCPP has no macOS release; it would need building from source.)
 4. ✅ SeedVR2, FlashVSR+ and SUPIR in the app's own Python (no ComfyUI); large variants offered only with enough memory.
 5. ✅ Player with frame-exact scrubbing, playback and 10 / 20 / 30 s preview encodes compared against the source.
+6. ✅ Output size menu (Original, 2x / 4x, SD to 8K, custom; fit / crop / pad) and models added from a pasted link.
