@@ -183,6 +183,18 @@ static int SelfTest()
     Check("hardware: unified-memory GPU kept with 0 bytes",
         SystemHardware.ParseNvidiaSmi("NVIDIA GB10, [N/A]\n") is { Name: "NVIDIA GB10", Bytes: 0 });
     Check("hardware: no GPU lines", SystemHardware.ParseNvidiaSmi("") is null);
+    // RTX Spark (Windows on Arm): the GPU reports an 8 GB carve-out and the NVIDIA NPU is listed with [N/A].
+    Check("hardware: RTX Spark GPU picked, NPU skipped",
+        SystemHardware.ParseNvidiaSmi("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU), 8192\nNVIDIA NPU, [N/A]\n")
+            is { Name: "NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", Bytes: 8192L * 1024 * 1024 }
+        && SystemHardware.ParseNvidiaSmi("NVIDIA NPU, [N/A]\n") is null);
+    const long GiB = 1L << 30;
+    Check("hardware: unified-memory NVIDIA detection",
+        SystemHardware.IsUnifiedNvidia(8 * GiB, arm64: true, windows: true, 118 * GiB)        // RTX Spark carve-out
+        && SystemHardware.IsUnifiedNvidia(0, arm64: true, windows: false, 120 * GiB)          // GB10 "[N/A]"
+        && SystemHardware.IsUnifiedNvidia(119 * GiB, arm64: true, windows: false, 120 * GiB)  // GB10 reporting RAM
+        && !SystemHardware.IsUnifiedNvidia(96 * GiB, arm64: true, windows: false, 480 * GiB)  // Grace Hopper HBM
+        && !SystemHardware.IsUnifiedNvidia(32 * GiB, arm64: false, windows: true, 64 * GiB)); // RTX 5090 PC
     const string armIndex = """
         <a href="torch-2.14.0%2Bcu134-cp313-cp313-win_arm64.whl#sha256=1">x</a>
         <a href="torch-2.15.0%2Bcu134-cp313-cp313-win_arm64.whl#sha256=2">x</a>

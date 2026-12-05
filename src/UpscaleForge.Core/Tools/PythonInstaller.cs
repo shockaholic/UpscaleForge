@@ -239,6 +239,13 @@ public static class PythonInstaller
         }
     }
 
+    /// <summary>
+    /// Windows on Arm: wheels only. Many packages have no win_arm64 wheel and pip would build them from source, which
+    /// needs Visual Studio's ARM64 C++ tools (and Rust for some); open_clip_torch 4.x pulls in tiktoken that way.
+    /// With wheels only pip picks the newest versions that have one (open_clip_torch 3.x, which SUPIR works with).
+    /// </summary>
+    static string[] WheelsOnly(string[] args) => WinArm && args is ["install", ..] ? ["--only-binary=:all:"] : [];
+
     internal static async Task PipAsync(string python, string[] args, string stage, Action<string, double> report, CancellationToken ct)
     {
         var tail = new Queue<string>();
@@ -246,7 +253,7 @@ public static class PythonInstaller
         int code = await ProcessRunner.RunAsync(new()
         {
             FileName = python,
-            Args = ["-m", "pip", .. args, "--no-input", "--progress-bar", "off"],
+            Args = ["-m", "pip", .. args, .. WheelsOnly(args), "--no-input", "--progress-bar", "off"],
             Environment = Environment(),
         }, line =>
         {

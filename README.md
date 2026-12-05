@@ -29,7 +29,9 @@ Releases carry `UpscaleForge-x.y.z-macos-arm64.zip`, `UpscaleForge-x.y.z-windows
   from pypi.nvidia.com, which bundles the CUDA runtime and cuDNN (only the NVIDIA driver is needed); without one it
   is the CPU build from download.pytorch.org (PyPI has no ARM64 Windows torch). The ncnn engines (Real-ESRGAN,
   Real-CUGAN, waifu2x, RealSR, SRMD, RIFE, CAIN, DAIN) exist only as x64 builds: Windows runs them through its x64
-  emulation, and their GPU work reaches the GPU through the NVIDIA driver's ARM64EC Vulkan loader.
+  emulation, and their GPU work reaches the GPU through the NVIDIA driver's ARM64EC Vulkan loader. Python packages
+  are installed from wheels only, since a source build needs Visual Studio's ARM64 C++ tools (SUPIR therefore gets
+  open_clip_torch 3.x: 4.x needs tiktoken, which has no ARM64 Windows wheel).
 
 On first start the **Tools** tab opens. Click **Install / update all**: it downloads FFmpeg (Mac: Apple Silicon
 build from ffmpeg.martin-riedl.de; Windows: BtbN's static win64 GPL build of the newest release), the engines from
@@ -43,12 +45,29 @@ reads the newest release. Nothing is installed into the system Python or Homebre
 **Memory budget.** Presets, tile sizes and which diffusion models are offered depend on memory. On a Mac that is
 the unified memory. On Windows it is the NVIDIA card's VRAM, counted as VRAM / 0.7 because a dedicated card can use
 nearly all of it while a Mac's GPU gets about 70% of unified memory (an RTX 5090's 32 GB ≈ a 46 GB Mac, 24 GB ≈ 34).
-An NVIDIA GPU that shares system memory (RTX Spark / GB10, whose `nvidia-smi` reports no memory size of its own)
-counts like a Mac: the budget is system memory, so a 128 GB RTX Spark gets every preset and diffusion model a 128 GB
-Mac does. The Tools tab shows the machine and its budget. Two models are also offered by VRAM, from measurements on an RTX 5090:
+An NVIDIA GPU that shares system memory counts like a Mac: the budget is system memory. That is any NVIDIA GPU on
+Windows on Arm (the RTX Spark's `nvidia-smi` reports only an 8 GB carve-out, and lists its NPU, which is skipped),
+and on Linux a GB10 that reports no memory size or about the system's. A 128 GB RTX Spark, where Windows sees
+118 GB, gets every preset and diffusion model. The Tools tab shows the machine and its budget. Two models are also offered by VRAM, from measurements on an RTX 5090:
 SeedVR2 7B from 32 GB (18 GiB in use at 1080p with the batch of 5 the app picks; about 0.5 fps) and the DRCT-L
 photo preset from 24 GB (720p → 4K: 19 GB with 768 px tiles; the preset uses 512 px). On that card SeedVR2 3B runs at
 about 0.7 fps at 1080p.
+
+Measured on an RTX Spark (N1X, 128 GB; Windows sees 118 GB, CUDA can allocate 102 GiB; bf16 matmul about 83 TFLOPS),
+540p → 1080p, 300 frames:
+
+| Engine | Time | fps |
+|---|---|---|
+| PyTorch, 2x-DigitalFlim-SuperUltraCompact (CUDA) | 11.4 s | 26 |
+| Real-ESRGAN animevideov3 x2 (x64 ncnn, emulated) | 27.9 s | 11 |
+| RIFE v4.6 2x (600 frames out) | 45.7 s | 13 out |
+| Real-CUGAN se x2 | 47.5 s | 6.3 |
+| Real-ESRGAN x4plus x4, fit to 1080p | 782 s | 0.38 |
+
+The emulated x64 ncnn engines pick the NVIDIA Vulkan driver by default; the second Vulkan device listed, Microsoft's
+Direct3D 12 layer over the same GPU, is about 9x slower. SeedVR2 at 1080p: 3B about 0.25 fps; 7B about 0.25 fps
+with the batch of 33 the app picks (31 GiB of GPU memory in use, 52 GiB of RAM still free). Batch 57 also fits
+(35 GiB) but is about 8% slower, so the batch is not raised further.
 
 DAIN uses its 2021 build on both platforms: the 2022 build crashes on Apple GPUs and on Windows.
 
@@ -225,12 +244,12 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.7.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.8.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.7.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.7.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

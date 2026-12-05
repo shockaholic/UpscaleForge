@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace UpscaleForge.Core.Hardware;
 
@@ -73,13 +74,16 @@ public static class SystemHardware
 
     /// <summary>
     /// "name, MiB" lines from nvidia-smi: the largest GPU when there are several (what PyTorch's cuda:0 usually is).
-    /// A GPU that shares system memory (GB10 / RTX Spark, DGX Spark) reports "[N/A]": it is kept with 0 bytes.
+    /// A GPU that shares system memory (GB10 / DGX Spark on Linux) may report "[N/A]": it is kept with 0 bytes.
+    /// The RTX Spark on Windows on Arm reports its 8 GB carve-out instead, and lists the NVIDIA NPU as a second device
+    /// ("NVIDIA NPU, [N/A]"): NPUs are skipped, PyTorch cannot run on them.
     /// </summary>
     public static (string Name, long Bytes)? ParseNvidiaSmi(string output)
     {
         var best = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(l => l.Split(','))
             .Where(f => f.Length >= 2 && f[0].Trim().Length > 0)
+            .Where(f => !Regex.IsMatch(f[0], @"\bNPU\b"))
             .Select(f => (Name: f[0].Trim(), Bytes: long.TryParse(f[1].Trim(), out var mib) ? mib * 1024 * 1024 : 0))
             .OrderByDescending(g => g.Bytes)
             .FirstOrDefault();
@@ -95,7 +99,14 @@ public static class SystemHardware
     /// An NVIDIA GPU that shares the system's memory (RTX Spark / GB10 on Windows on Arm): like a Mac, the AI models can
     /// use most of system RAM, so the budget is system memory rather than VRAM / 0.7.
     /// </summary>
-    public static bool UnifiedNvidia => Nvidia is { } n && (n.Bytes == 0 || (IsArm64 && n.Bytes >= MemoryBytes * 0.8));
+    public static bool UnifiedNvidia => Nvidia is { } n && IsUnifiedNvidia(n.Bytes, IsArm64, IsWindows, MemoryBytes);
+
+    /// <summary>
+    /// No memory.total ("[N/A]"), or an ARM64 CPU and either Windows (Windows on Arm has no discrete NVIDIA GPUs; the
+    /// RTX Spark reports an 8 GB carve-out of its 128 GB) or about as much memory as the system (Linux GB10).
+    /// </summary>
+    public static bool IsUnifiedNvidia(long gpuBytes, bool arm64, bool windows, long systemBytes) =>
+        gpuBytes == 0 || (arm64 && (windows || gpuBytes >= systemBytes * 0.8));
 
     // ------------------------------------------------------------------ common
 
