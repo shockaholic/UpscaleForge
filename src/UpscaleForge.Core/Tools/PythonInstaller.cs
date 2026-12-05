@@ -161,12 +161,16 @@ public static class PythonInstaller
             var check = await ProcessRunner.CaptureAsync(new()
             {
                 FileName = python,
-                Args = ["-c", "import platform, torch, spandrel; print(platform.python_version(), torch.__version__, spandrel.__version__, " +
+                Args = ["-c", "import platform, torch, spandrel; print('UFCHECK', platform.python_version(), torch.__version__, spandrel.__version__, " +
                               "'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')"],
                 Environment = Environment(),
             }, ct, 300_000);
             if (!check.Success) throw new InvalidOperationException("PyTorch does not load:\n" + check.Output.Trim());
-            var parts = check.Output.Trim().Split('\n').Last().Trim().Split(' ');
+            // Output is stdout followed by stderr, where PyTorch may print warnings: find the marked line.
+            var line = check.Output.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("UFCHECK "))
+                ?? throw new InvalidOperationException("PyTorch check printed no version:\n" + check.Output.Trim());
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1..];
+            if (parts.Length < 3) throw new InvalidOperationException("PyTorch check printed an unexpected line: " + line);
             var version = VersionString(parts[0], parts[1], parts[2]);
             var device = parts.ElementAtOrDefault(3) ?? "cpu";
 
