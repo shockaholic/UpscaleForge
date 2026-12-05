@@ -9,7 +9,7 @@
     <AssemblyName>UpscaleForge</AssemblyName>
     <RootNamespace>UpscaleForge.App</RootNamespace>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Version>0.7.0</Version>
+    <Version>0.7.1</Version>
 
     <!-- Apple Silicon (build/macos/make-app.sh -> UpscaleForge.app) and Windows x64 (build/windows/make-zip.ps1 ->
          portable folder). Each builds for the platform it runs on unless a RuntimeIdentifier is passed. -->
