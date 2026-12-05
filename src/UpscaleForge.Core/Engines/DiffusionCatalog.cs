@@ -18,6 +18,9 @@ public sealed class DiffusionModel
     public required string Label { get; init; }
     /// <summary>Hidden on Macs with less unified memory than this.</summary>
     public int MinMemoryGB { get; init; } = 32;
+    /// <summary>NVIDIA (CUDA): also offered on cards with at least this much VRAM, whatever the budget says (0 = budget only).
+    /// Set from measurements, where the VRAM / 0.7 budget is too cautious.</summary>
+    public int MinVramGB { get; init; }
     public required IReadOnlyList<DiffusionFile> Files { get; init; }
     public long DownloadSize => Files.Sum(f => f.Size);
 }
@@ -61,12 +64,12 @@ public static class DiffusionCatalog
         },
         new()
         {
-            Engine = EngineKind.SeedVR2, Id = "7b", Label = "SeedVR2 7B (fp16)", MinMemoryGB = 64,
+            Engine = EngineKind.SeedVR2, Id = "7b", Label = "SeedVR2 7B (fp16)", MinMemoryGB = 64, MinVramGB = 32,
             Files = [Seed("seedvr2_ema_7b_fp16.safetensors", 16479334424, "7b8241aa957606ab6cfb66edabc96d43234f9819c5392b44d2492d9f0b0bbe4a"), SeedVae],
         },
         new()
         {
-            Engine = EngineKind.SeedVR2, Id = "7b-sharp", Label = "SeedVR2 7B sharp (fp16)", MinMemoryGB = 64,
+            Engine = EngineKind.SeedVR2, Id = "7b-sharp", Label = "SeedVR2 7B sharp (fp16)", MinMemoryGB = 64, MinVramGB = 32,
             Files = [Seed("seedvr2_ema_7b_sharp_fp16.safetensors", 16479334424, "20a93e01ff24beaeebc5de4e4e5be924359606c356c9c51509fba245bd2d77dd"), SeedVae],
         },
         new()
@@ -103,8 +106,9 @@ public static class DiffusionCatalog
         },
     ];
 
-    public static IEnumerable<DiffusionModel> For(EngineKind engine, int memoryGB) =>
-        All.Where(m => m.Engine == engine && m.MinMemoryGB <= Math.Max(memoryGB, 1));
+    /// <summary>The models offered with this memory budget (and, on NVIDIA, this much VRAM).</summary>
+    public static IEnumerable<DiffusionModel> For(EngineKind engine, int memoryGB, int vramGB = 0) =>
+        All.Where(m => m.Engine == engine && (m.MinMemoryGB <= Math.Max(memoryGB, 1) || (m.MinVramGB > 0 && vramGB >= m.MinVramGB)));
 
     public static DiffusionModel? Get(EngineKind engine, string id) => All.FirstOrDefault(m => m.Engine == engine && m.Id == id);
 
@@ -188,5 +192,5 @@ public static class DiffusionCatalog
     /// chunk is held in memory at the output size).</summary>
     public static int ChunkFrames(EngineKind k, int batch) => k == EngineKind.SeedVR2 ? Math.Clamp(batch * 4, 20, 120) : 48;
 
-    public static int Memory => MacHardware.MemoryGB;
+    public static int Memory => SystemHardware.MemoryGB;
 }

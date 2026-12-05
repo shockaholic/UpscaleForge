@@ -122,7 +122,7 @@ public static class EngineCatalog
         new()
         {
             Kind = EngineKind.PyTorch, Name = "PyTorch (spandrel)", ToolId = ToolCatalog.Python, SupportsCpu = true,
-            Description = "Runs any OpenModelDB model (ESRGAN, Compact, SPAN, DAT, HAT, SwinIR, OmniSR, PLKSR...) on the Apple GPU. " +
+            Description = "Runs any OpenModelDB model (ESRGAN, Compact, SPAN, DAT, HAT, SwinIR, OmniSR, PLKSR...) on the GPU (CUDA or Apple MPS). " +
                           "The scale is fixed by the model. Get models in the Models tab.",
             ModelSource = TorchModels,
         },
@@ -131,13 +131,13 @@ public static class EngineCatalog
             Kind = EngineKind.SeedVR2, Name = "SeedVR2 (diffusion)", ToolId = ToolCatalog.SeedVR2,
             Description = "One-step diffusion restoration from ByteDance: rebuilds fine detail in old or soft video and photos, " +
                           "with frames processed in batches for temporal consistency. Very slow (about 0.1-0.2 fps at 720p-1080p " +
-                          "on an M-series GPU). The 7B models need 64 GB. Weights download on first use.",
+                          "on an M-series GPU; about 0.5-0.7 fps at 1080p on an RTX 5090). The 7B models need 64 GB on a Mac or a 32 GB NVIDIA card. Weights download on first use.",
             ModelSource = () => DiffusionModels(EngineKind.SeedVR2, [2, 3, 4]),
         },
         new()
         {
             Kind = EngineKind.FlashVsr, Name = "FlashVSR+ (diffusion)", ToolId = ToolCatalog.FlashVsr, VideoOnly = true,
-            Description = "Streaming diffusion video upscaler. On a Mac it runs without its CUDA sparse-attention kernels: " +
+            Description = "Streaming diffusion video upscaler, run with PyTorch attention (its sparse-attention kernels are not installed). On a Mac: " +
                           "about 1 fps at 512p output, much slower at 1080p. Videos only. Weights download on first use.",
             ModelSource = () => DiffusionModels(EngineKind.FlashVsr, [2, 3, 4]),
         },
@@ -151,7 +151,7 @@ public static class EngineCatalog
     ];
 
     static IReadOnlyList<EngineModel> DiffusionModels(EngineKind kind, int[] scales) =>
-        DiffusionCatalog.For(kind, Hardware.MacHardware.MemoryGB).Select(m => new EngineModel
+        DiffusionCatalog.For(kind, Hardware.SystemHardware.MemoryGB, Hardware.SystemHardware.VramGB).Select(m => new EngineModel
         {
             Id = m.Id,
             Label = m.Label + (DiffusionCatalog.IsDownloaded(m) ? "" : $"  (downloads {DiffusionCatalog.MissingBytes(m) / 1e9:0.0} GB)"),
@@ -171,7 +171,7 @@ public static class EngineCatalog
 
     /// <summary>The engines this Mac can run: diffusion engines are left out when none of their models fits its memory.</summary>
     public static IReadOnlyList<EngineInfo> Available =>
-        All.Where(e => !e.IsDiffusion || DiffusionCatalog.For(e.Kind, Hardware.MacHardware.MemoryGB).Any()).ToList();
+        All.Where(e => !e.IsDiffusion || DiffusionCatalog.For(e.Kind, Hardware.SystemHardware.MemoryGB, Hardware.SystemHardware.VramGB).Any()).ToList();
 
     public static string NoiseLabel(EngineKind kind, int noise) => kind switch
     {
@@ -298,7 +298,7 @@ public static class EngineCatalog
         var marker = ToolManager.Require(DiffusionCatalog.ToolOf(s.Engine));
         var code = Path.GetDirectoryName(marker)!;
         if (s.Engine == EngineKind.FlashVsr) code = Path.GetDirectoryName(code)!; // run_stream.py sits in inference/
-        int mem = Hardware.MacHardware.MemoryGB;
+        int mem = Hardware.SystemHardware.MemoryGB;
         int batch = 1;
         if (Directory.Exists(input) && s.Engine == EngineKind.SeedVR2)
         {

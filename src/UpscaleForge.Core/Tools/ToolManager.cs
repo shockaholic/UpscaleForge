@@ -88,7 +88,7 @@ public sealed class ToolManager
     {
         var ff = PathOf(ToolCatalog.FFmpeg);
         if (ff is null) return null;
-        var probe = Path.Combine(Path.GetDirectoryName(ff)!, "ffprobe");
+        var probe = Path.Combine(Path.GetDirectoryName(ff)!, ToolCatalog.Exe("ffprobe"));
         return File.Exists(probe) ? probe : null;
     }
 
@@ -142,10 +142,12 @@ public sealed class ToolManager
         {
             var rx = new Regex(pattern, RegexOptions.IgnoreCase);
             foreach (var rel in releases.Where(r => !r.Draft && !r.Prerelease && !def.ExcludeTags.Contains(r.TagName)))
-            foreach (var asset in rel.Assets)
             {
-                var m = rx.Match(asset.Name);
-                if (!m.Success) continue;
+                // One release can carry several versions (BtbN's "latest": n8.1 and n9.1 builds): take the highest.
+                var (asset, m) = rel.Assets.Select(a => (a, m: rx.Match(a.Name))).Where(x => x.m.Success)
+                    .OrderByDescending(x => Version.TryParse(x.m.Groups["ver"].Value, out var v) ? v : new Version(0, 0))
+                    .FirstOrDefault();
+                if (asset is null) continue;
                 return new AvailableRelease
                 {
                     Version = m.Groups["ver"].Success ? m.Groups["ver"].Value : rel.TagName,
@@ -225,6 +227,16 @@ public sealed class ToolManager
                 foreach (var f in Directory.GetFiles(probeDir, "*", SearchOption.AllDirectories))
                     File.Move(f, Path.Combine(staging, Path.GetFileName(f)), true);
             }
+            if (def.Id == ToolCatalog.FFmpeg && Directory.Exists(Path.Combine(staging, "bin")))
+            {
+                // BtbN's zip: bin\ffmpeg.exe, ffprobe.exe, ffplay.exe plus doc\ and LICENSE. Keep ffmpeg and ffprobe at the
+                // top of the folder, as on the Mac (ffplay is a 190 MB player the app never uses).
+                foreach (var f in Directory.GetFiles(Path.Combine(staging, "bin")))
+                    if (!Path.GetFileName(f).StartsWith("ffplay", StringComparison.OrdinalIgnoreCase))
+                        File.Move(f, Path.Combine(staging, Path.GetFileName(f)), true);
+                foreach (var d in new[] { "bin", "doc" })
+                    if (Directory.Exists(Path.Combine(staging, d))) Directory.Delete(Path.Combine(staging, d), true);
+            }
             Platform.MakeFolderExecutable(staging);
 
             var exe = FindExecutable(staging, def.Executable)
@@ -233,8 +245,8 @@ public sealed class ToolManager
             var target = FolderOf(def);
             var backup = target + ".old";
             if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            if (Directory.Exists(target)) Directory.Move(target, backup);
-            Directory.Move(staging, target);
+            if (Directory.Exists(target)) Platform.MoveDirectory(target, backup);
+            Platform.MoveDirectory(staging, target);
 
             var info = new InstalledTool
             {
@@ -264,9 +276,9 @@ public sealed class ToolManager
         var backup = target + ".old";
         if (!Directory.Exists(backup)) return;
         var swap = target + ".swap";
-        if (Directory.Exists(target)) Directory.Move(target, swap);
-        Directory.Move(backup, target);
-        if (Directory.Exists(swap)) Directory.Move(swap, backup);
+        if (Directory.Exists(target)) Platform.MoveDirectory(target, swap);
+        Platform.MoveDirectory(backup, target);
+        if (Directory.Exists(swap)) Platform.MoveDirectory(swap, backup);
     }
 
     public static async Task DownloadAsync(string url, string file, long expectedSize, Action<double>? onProgress, CancellationToken ct)
@@ -303,7 +315,8 @@ public sealed class ToolManager
         var args = id switch
         {
             ToolCatalog.FFmpeg => new List<string> { "-hide_banner", "-version" },
-            ToolCatalog.Python => ["-c", "import torch, spandrel; print('torch', torch.__version__, 'spandrel', spandrel.__version__, 'mps', torch.backends.mps.is_available())"],
+            ToolCatalog.Python => ["-c", "import torch, spandrel; print('torch', torch.__version__, 'spandrel', spandrel.__version__, " +
+                "'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')"],
             _ => ["-h"],
         };
         try
@@ -325,11 +338,21 @@ public static class ArchiveExtractor
     {
         Directory.CreateDirectory(dest);
         var name = Path.GetFileName(archive).ToLowerInvariant();
-        ProcessSpec spec = name.EndsWith(".zip")
-            ? new() { FileName = "/usr/bin/ditto", Args = ["-x", "-k", archive, dest] }
-            : new() { FileName = "/usr/bin/tar", Args = ["-xf", archive, "-C", dest] };
-        var r = await ProcessRunner.CaptureAsync(spec, ct, 600_000);
-        if (!r.Success) throw new InvalidOperationException($"Extracting {Path.GetFileName(archive)} failed: {r.Output.Trim()}");
+        if (OperatingSystem.IsWindows() && name.EndsWith(".zip"))
+        {
+            await Task.Run(() => System.IO.Compression.ZipFile.ExtractToDirectory(archive, dest, overwriteFiles: true), ct);
+        }
+        else
+        {
+            // Windows 10+ ships bsdtar as System32\tar.exe; it reads .tar.gz / .tar.zst.
+            ProcessSpec spec = OperatingSystem.IsWindows()
+                ? new() { FileName = Path.Combine(Environment.SystemDirectory, "tar.exe"), Args = ["-xf", archive, "-C", dest] }
+                : name.EndsWith(".zip")
+                    ? new() { FileName = "/usr/bin/ditto", Args = ["-x", "-k", archive, dest] }
+                    : new() { FileName = "/usr/bin/tar", Args = ["-xf", archive, "-C", dest] };
+            var r = await ProcessRunner.CaptureAsync(spec, ct, 600_000);
+            if (!r.Success) throw new InvalidOperationException($"Extracting {Path.GetFileName(archive)} failed: {r.Output.Trim()}");
+        }
         // Zips made on a Mac carry a __MACOSX folder of resource forks.
         var junk = Path.Combine(dest, "__MACOSX");
         if (Directory.Exists(junk)) Directory.Delete(junk, true);
@@ -341,11 +364,11 @@ public static class ArchiveExtractor
         var entries = Directory.GetFileSystemEntries(dest);
         if (entries.Length != 1 || !Directory.Exists(entries[0])) return;
         var inner = Path.Combine(dest, "__flatten_" + Guid.NewGuid().ToString("N"));
-        Directory.Move(entries[0], inner);
+        Platform.MoveDirectory(entries[0], inner);
         foreach (var e in Directory.GetFileSystemEntries(inner))
         {
             var target = Path.Combine(dest, Path.GetFileName(e));
-            if (Directory.Exists(e)) Directory.Move(e, target);
+            if (Directory.Exists(e)) Platform.MoveDirectory(e, target);
             else File.Move(e, target, true);
         }
         Directory.Delete(inner, true);

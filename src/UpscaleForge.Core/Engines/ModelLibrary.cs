@@ -211,7 +211,7 @@ public static class TorchWorker
         "--width", width.ToString(), "--height", height.ToString(),
         "--tile", Math.Max(0, s.TileSize).ToString(),
         "--fp16", s.Fp16 ? "1" : "0",
-        "--device", s.Gpu == "cpu" ? "cpu" : "mps",
+        "--device", s.Gpu == "cpu" ? "cpu" : Hardware.SystemHardware.TorchDevice,
     ]);
 
     /// <summary>The worker's "ERROR ..." line, else the last line of a Python traceback.</summary>

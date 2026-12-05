@@ -38,8 +38,8 @@ public static class PythonSourceInstaller
             var target = ToolManager.FolderOf(def);
             var backup = target + ".old";
             if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            if (Directory.Exists(target)) Directory.Move(target, backup);
-            Directory.Move(staging, target);
+            if (Directory.Exists(target)) Platform.MoveDirectory(target, backup);
+            Platform.MoveDirectory(staging, target);
             var info = new InstalledTool
             {
                 Version = release.Version,

@@ -11,6 +11,9 @@ public sealed class AppSettings
     /// <summary>Working folder for video chunks (frames, segments, resume state). Empty = Application Support/UpscaleForge/Temp.</summary>
     public string TempDirectory { get; set; } = "";
 
+    /// <summary>Vidz.app / Vidz.exe for "Send to Vidz". Empty = look in the usual places.</summary>
+    public string VidzPath { get; set; } = "";
+
     /// <summary>Where results go. Empty = next to the source file.</summary>
     public string DefaultOutputDirectory { get; set; } = "";
 

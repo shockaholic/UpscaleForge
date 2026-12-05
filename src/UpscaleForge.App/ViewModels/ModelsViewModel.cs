@@ -347,6 +347,8 @@ public partial class ModelsViewModel : ObservableObject
         catch (Exception ex) { _main.Status = "Delete failed: " + ex.Message; }
     }
 
+    public string RevealLabel => OperatingSystem.IsWindows() ? "Show in Explorer" : "Show in Finder";
+
     [RelayCommand]
     private void RevealInstalled()
     {

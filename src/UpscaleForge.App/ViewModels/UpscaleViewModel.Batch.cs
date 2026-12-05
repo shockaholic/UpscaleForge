@@ -161,7 +161,7 @@ public partial class UpscaleViewModel
             SelectedInterpModel = InterpModels.FirstOrDefault(m => m.Id == Interp.Model);
             Replace(Multipliers, InterpolationCatalog.Multipliers(Interp));
             SelectedMultiplier = Interp.Multiplier;
-            var gpus = new List<GpuOption> { new("auto", "Apple GPU (Metal)") };
+            var gpus = new List<GpuOption> { new("auto", Core.Hardware.SystemHardware.VulkanLabel) };
             if (info.SupportsCpu) gpus.Add(new("cpu", "CPU (slow)"));
             Replace(InterpGpuOptions, gpus);
             SelectedInterpGpu = InterpGpuOptions.FirstOrDefault(g => g.Value == Interp.Gpu) ?? InterpGpuOptions[0];
@@ -191,7 +191,7 @@ public partial class UpscaleViewModel
 
     public string PresetDescription => SelectedPreset is { } p
         ? p.Description + (p.OmdbModelId.Length > 0 ? $" Model: {p.OmdbModelId} (downloaded on first use)." : "")
-        : $"Presets for this Mac ({Core.Hardware.MacHardware.MemoryGB} GB): tile sizes and the heaviest models depend on memory.";
+        : $"Presets for {Core.Hardware.SystemHardware.MachineNoun} ({Core.Hardware.SystemHardware.MemoryGB} GB budget): tile sizes and the heaviest models depend on memory.";
 
     public bool CanDeletePreset => SelectedPreset is { BuiltIn: false };
 

@@ -6,3 +6,4 @@ publish/
 testmedia/out/
 testmedia/clips/
 .DS_Store
+testmedia/results-*.txt

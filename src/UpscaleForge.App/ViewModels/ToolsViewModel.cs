@@ -106,9 +106,11 @@ public partial class ToolsViewModel : ObservableObject
     [ObservableProperty] private bool _checking;
     [ObservableProperty] private string _summary = "";
 
-    public string HardwareSummary => MacHardware.Summary;
+    public string HardwareSummary => SystemHardware.Summary;
     public string BuildChoice =>
-        "Apple Silicon: native arm64 FFmpeg; the ncnn engines are universal builds that run on the GPU through Vulkan (MoltenVK on Metal).";
+        OperatingSystem.IsWindows()
+            ? "Windows x64: static FFmpeg build (BtbN); the ncnn engines run on any Vulkan GPU; PyTorch uses CUDA on NVIDIA cards."
+            : "Apple Silicon: native arm64 FFmpeg; the ncnn engines are universal builds that run on the GPU through Vulkan (MoltenVK on Metal).";
     public string ToolsFolder => AppPaths.Tools;
 
     public ToolsViewModel(MainViewModel main)

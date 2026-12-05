@@ -155,6 +155,11 @@ public partial class MainWindow : Window, IUiServices
 
     public void RevealInFinder(string path)
     {
-        try { Process.Start("/usr/bin/open", ["-R", path]); } catch { }
+        try
+        {
+            if (OperatingSystem.IsWindows()) Process.Start("explorer.exe", $"/select,\"{path}\"");
+            else Process.Start("/usr/bin/open", ["-R", path]);
+        }
+        catch { }
     }
 }

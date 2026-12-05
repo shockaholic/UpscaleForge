@@ -14,6 +14,8 @@ public partial class SettingsViewModel : ObservableObject
         var s = main.Settings;
         _tempDirectory = s.TempDirectory;
         _gitHubToken = s.GitHubToken;
+        _vidzPath = s.VidzPath;
+        Core.Pipeline.VidzBridge.CustomPath = s.VidzPath;
         _checkToolUpdatesOnStart = s.CheckToolUpdatesOnStart;
         _resumeQueueOnStart = s.ResumeQueueOnStart;
         RefreshJobs();
@@ -46,8 +48,25 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _gitHubToken;
     [ObservableProperty] private bool _checkToolUpdatesOnStart;
 
+    [ObservableProperty] private string _vidzPath;
+
     public string DataFolder => AppPaths.Root;
     public string TempInUse => _main.Settings.ResolveTemp();
+    public string TempWatermark => $"(default: {AppPaths.DefaultTemp})";
+    public string VidzWatermark => Core.Pipeline.VidzBridge.FindVidz() is { } v && string.IsNullOrWhiteSpace(VidzPath)
+        ? $"(found: {v})"
+        : OperatingSystem.IsWindows() ? "path of Vidz.exe, for \"Send to Vidz\"" : "path of Vidz.app, for \"Send to Vidz\"";
+
+    [RelayCommand]
+    private async Task BrowseVidz()
+    {
+        if (MainViewModel.Ui is not { } ui) return;
+        if (OperatingSystem.IsWindows())
+        {
+            if ((await ui.PickOpenFilesAsync("Vidz.exe")).FirstOrDefault() is { } exe) VidzPath = exe;
+        }
+        else if (await ui.PickFolderAsync("Vidz.app") is { } app) VidzPath = app;
+    }
 
     [RelayCommand]
     private async Task BrowseTemp()
@@ -65,6 +84,8 @@ public partial class SettingsViewModel : ObservableObject
         var s = _main.Settings;
         s.TempDirectory = TempDirectory.Trim();
         s.GitHubToken = GitHubToken.Trim();
+        s.VidzPath = VidzPath.Trim();
+        Core.Pipeline.VidzBridge.CustomPath = s.VidzPath;
         s.CheckToolUpdatesOnStart = CheckToolUpdatesOnStart;
         s.ResumeQueueOnStart = ResumeQueueOnStart;
         s.Save();

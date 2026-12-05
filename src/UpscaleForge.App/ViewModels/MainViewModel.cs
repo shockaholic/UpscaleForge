@@ -38,7 +38,7 @@ public partial class MainViewModel : ObservableObject
         if (value == TabUpscale) Upscale.RefreshModels();
     }
 
-    public string HardwareSummary => MacHardware.Summary;
+    public string HardwareSummary => SystemHardware.Summary;
 
     public MainViewModel()
     {

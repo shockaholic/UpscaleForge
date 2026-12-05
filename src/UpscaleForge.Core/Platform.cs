@@ -14,6 +14,35 @@ public static class Platform
         catch { }
     }
 
+    /// <summary>
+    /// Directory.Move that rides out Windows' transient "access denied": antivirus scanners (Defender) and the indexer
+    /// hold freshly written files open for a while, which a 4 GB PyTorch install has thousands of. Retries for about a
+    /// minute, then copies and deletes instead.
+    /// </summary>
+    public static void MoveDirectory(string source, string target)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { Directory.Move(source, target); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && OperatingSystem.IsWindows())
+            {
+                if (attempt >= 30) break;
+                Thread.Sleep(2000);
+            }
+        }
+        CopyDirectory(source, target);
+        try { Directory.Delete(source, true); } catch { }
+    }
+
+    static void CopyDirectory(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(target, Path.GetRelativePath(source, dir)));
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            File.Copy(file, Path.Combine(target, Path.GetRelativePath(source, file)), true);
+    }
+
     /// <summary>Sets the execute bit on every Mach-O / script file under a tool folder.</summary>
     public static void MakeFolderExecutable(string dir)
     {

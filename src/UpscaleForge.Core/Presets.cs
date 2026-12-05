@@ -11,6 +11,8 @@ public sealed class Preset
     public string Description { get; set; } = "";
     /// <summary>Hidden on Macs with less unified memory than this.</summary>
     public int MinMemoryGB { get; set; }
+    /// <summary>NVIDIA: also offered from this much VRAM (see DiffusionModel.MinVramGB). 0 = budget only.</summary>
+    public int MinVramGB { get; set; }
     public EngineSettings Engine { get; set; } = new();
     public InterpolationSettings Interpolation { get; set; } = new();
     public VideoCodec? Codec { get; set; }
@@ -37,13 +39,13 @@ public static class Presets
     public static int TorchTile(int memoryGB, bool transformer) =>
         !transformer || memoryGB >= 96 ? 0 : memoryGB >= 48 ? 768 : 512;
 
-    public static IReadOnlyList<Preset> BuiltIn(int memoryGB)
+    public static IReadOnlyList<Preset> BuiltIn(int memoryGB, int vramGB = 0)
     {
         Preset P(string name, string desc, EngineSettings e, InterpolationSettings? i = null, VideoCodec? codec = null,
-            string omdb = "", int minMem = 0) => new()
+            string omdb = "", int minMem = 0, int minVram = 0) => new()
         {
             Name = name, Description = desc, Engine = e, Interpolation = i ?? new(), Codec = codec,
-            OmdbModelId = omdb, MinMemoryGB = minMem, BuiltIn = true,
+            OmdbModelId = omdb, MinMemoryGB = minMem, MinVramGB = minVram, BuiltIn = true,
         };
         static InterpolationSettings Rife(int mult = 2, bool only = false) => new()
             { Enabled = true, Engine = InterpolatorKind.Rife, Model = "rife-v4.6", Multiplier = mult, SkipUpscale = only };
@@ -75,13 +77,13 @@ public static class Presets
                 omdb: "4x-Nomos2-hq-dat2", minMem: 16),
             P("Photos · DRCT-L max quality (PyTorch)", "4x Nomos2 hq DRCT-L from OpenModelDB: the heaviest photo model here (242 MB); slow, needs lots of memory.",
                 new() { Engine = EngineKind.PyTorch, Model = "4x-Nomos2-hq-drct-l.pth", TileSize = TorchTile(memoryGB, true) },
-                omdb: "4x-Nomos2-hq-drct-l", minMem: 64),
+                omdb: "4x-Nomos2-hq-drct-l", minMem: 64, minVram: 24),
             P("Restore old video · SeedVR2 3B (diffusion)", "SeedVR2 3B 2x: rebuilds detail in soft, old or compressed footage. " +
                 "Very slow (about 0.1-0.2 fps); best for short clips. Weights: 7.3 GB on first use.",
                 new() { Engine = EngineKind.SeedVR2, Model = "3b", Scale = 2 }, codec: VideoCodec.ProRes422HQ, minMem: 24),
             P("Restore old video · SeedVR2 7B max quality (diffusion)", "SeedVR2 7B 2x, the largest restoration model. " +
-                "Extremely slow; needs 64 GB. Weights: 17 GB on first use.",
-                new() { Engine = EngineKind.SeedVR2, Model = "7b", Scale = 2, TileSize = 1024 }, codec: VideoCodec.ProRes422HQ, minMem: 64),
+                "Extremely slow; needs 64 GB on a Mac or an NVIDIA card with 32 GB. Weights: 17 GB on first use.",
+                new() { Engine = EngineKind.SeedVR2, Model = "7b", Scale = 2, TileSize = 1024 }, codec: VideoCodec.ProRes422HQ, minMem: 64, minVram: 32),
             P("Low-res video 4x · FlashVSR+ Turbo (diffusion)", "FlashVSR+ Turbo 4x for small sources (up to about 180p-360p in, 720p-1440p out). " +
                 "Weights: 7 GB on first use.",
                 new() { Engine = EngineKind.FlashVsr, Model = "turbo", Scale = 4 }, codec: VideoCodec.ProRes422HQ, minMem: 24),
@@ -89,14 +91,14 @@ public static class Presets
                 "Non-commercial licence. Weights: 9.6 GB on first use.",
                 new() { Engine = EngineKind.Supir, Model = "v0Q", Scale = 2 }, minMem: 24),
         };
-        return all.Where(p => p.MinMemoryGB <= Math.Max(memoryGB, 1)).ToList();
+        return all.Where(p => p.MinMemoryGB <= Math.Max(memoryGB, 1) || (p.MinVramGB > 0 && vramGB >= p.MinVramGB)).ToList();
     }
 
     public static List<Preset> LoadUser() => Json.Load<List<Preset>>(UserFile) ?? [];
 
     public static void SaveUser(List<Preset> presets) => Json.Save(UserFile, presets.Where(p => !p.BuiltIn).ToList());
 
-    public static IReadOnlyList<Preset> All() => [.. BuiltIn(MacHardware.MemoryGB), .. LoadUser()];
+    public static IReadOnlyList<Preset> All() => [.. BuiltIn(SystemHardware.MemoryGB, SystemHardware.VramGB), .. LoadUser()];
 
     /// <summary>A preset from the current settings (user presets keep everything except the output folder).</summary>
     public static Preset FromCurrent(string name, AppSettings s) => new()

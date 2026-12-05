@@ -446,7 +446,7 @@
                   <TextBlock Text="{Binding InstalledSummary}" Classes="dim" TextWrapping="Wrap" />
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <Button Classes="accent" Content="Use for upscaling" Command="{Binding UseInstalledCommand}" IsEnabled="{Binding HasInstalledSelection}" />
-                    <Button Content="Show in Finder" Command="{Binding RevealInstalledCommand}" />
+                    <Button Content="{Binding RevealLabel}" Command="{Binding RevealInstalledCommand}" />
                     <Button Content="Delete" Command="{Binding DeleteInstalledCommand}" IsEnabled="{Binding HasInstalledSelection}" />
                   </StackPanel>
                 </StackPanel>
@@ -527,7 +527,7 @@
                 <TextBlock Text="GENERAL" Classes="h" />
                 <Grid ColumnDefinitions="200,*,Auto">
                   <TextBlock Text="Temp folder" Classes="label" />
-                  <TextBox Grid.Column="1" Text="{Binding TempDirectory}" Watermark="(default: Application Support/UpscaleForge/Temp)" />
+                  <TextBox Grid.Column="1" Text="{Binding TempDirectory}" Watermark="{Binding TempWatermark}" />
                   <Button Grid.Column="2" Content="…" Command="{Binding BrowseTempCommand}" Margin="6,0,0,0" />
                 </Grid>
                 <TextBlock Classes="dim" Text="{Binding TempInUse, StringFormat='In use: {0}. Video jobs keep their finished chunks here so a stopped job resumes; put it on a fast SSD with room for two chunks of frames.'}" />
@@ -536,6 +536,11 @@
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock Classes="dim" Text="{Binding JobsSummary}" VerticalAlignment="Center" TextWrapping="Wrap" />
                   <Button Grid.Column="1" Content="Delete unfinished jobs" Command="{Binding DeleteUnfinishedJobsCommand}" />
+                </Grid>
+                <Grid ColumnDefinitions="200,*,Auto">
+                  <TextBlock Text="Vidz (optional)" Classes="label" />
+                  <TextBox Grid.Column="1" Text="{Binding VidzPath}" Watermark="{Binding VidzWatermark}" />
+                  <Button Grid.Column="2" Content="…" Command="{Binding BrowseVidzCommand}" Margin="6,0,0,0" />
                 </Grid>
                 <Grid ColumnDefinitions="200,*">
                   <TextBlock Text="GitHub token (optional)" Classes="label" />

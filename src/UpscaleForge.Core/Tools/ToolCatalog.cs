@@ -72,86 +72,106 @@ public static class ToolCatalog
     public const string FlashVsr = "flashvsr";
     public const string Supir = "supir";
 
+    static bool Win => OperatingSystem.IsWindows();
+
+    /// <summary>Executable file name on this platform (".exe" on Windows).</summary>
+    public static string Exe(string name) => Win ? name + ".exe" : name;
+
+    /// <summary>nihui-style ncnn release asset: "&lt;name&gt;-ncnn-vulkan-20220728-macos.zip" / "...-windows.zip".</summary>
+    static string Ncnn(string name) => $@"^{name}-ncnn-vulkan-(?<ver>\d+)-{(Win ? "windows" : "macos")}\.zip$";
+
+    static readonly ToolDefinition FFmpegMac = new()
+    {
+        Id = FFmpeg, Name = "FFmpeg (Apple Silicon, Martin Riedl)", Category = ToolCategory.Support,
+        Folder = "FFmpeg", Executable = "ffmpeg", Source = ToolSourceKind.MartinRiedlFFmpeg,
+        Homepage = "https://ffmpeg.martin-riedl.de",
+        Notes = "Decodes video, encodes ProRes / FFV1 / lossless HEVC, copies audio, subtitles and chapters. Includes ffprobe.",
+    };
+
+    /// <summary>BtbN's static win64 GPL build of the newest FFmpeg release (rebuilt daily under the "latest" tag).</summary>
+    static readonly ToolDefinition FFmpegWindows = new()
+    {
+        Id = FFmpeg, Name = "FFmpeg (Windows x64, BtbN)", Category = ToolCategory.Support,
+        Folder = "FFmpeg", Executable = "ffmpeg.exe", Repo = "BtbN/FFmpeg-Builds",
+        Assets = [@"^ffmpeg-n(?<ver>\d+\.\d+(\.\d+)?)-latest-win64-gpl-\d+\.\d+\.zip$"], ReleaseScanDepth = 3,
+        Homepage = "https://github.com/BtbN/FFmpeg-Builds",
+        Notes = "Decodes video, encodes ProRes / FFV1 / lossless HEVC, copies audio, subtitles and chapters. Includes ffprobe.",
+    };
+
     public static IReadOnlyList<ToolDefinition> All { get; } =
     [
-        new()
-        {
-            Id = FFmpeg, Name = "FFmpeg (Apple Silicon, Martin Riedl)", Category = ToolCategory.Support,
-            Folder = "FFmpeg", Executable = "ffmpeg", Source = ToolSourceKind.MartinRiedlFFmpeg,
-            Homepage = "https://ffmpeg.martin-riedl.de",
-            Notes = "Decodes video, encodes ProRes / FFV1 / lossless HEVC, copies audio, subtitles and chapters. Includes ffprobe.",
-        },
+        Win ? FFmpegWindows : FFmpegMac,
         new()
         {
             Id = RealEsrgan, Name = "Real-ESRGAN (ncnn-vulkan)", Category = ToolCategory.Engine,
-            Folder = "realesrgan-ncnn-vulkan", Executable = "realesrgan-ncnn-vulkan", Repo = "xinntao/Real-ESRGAN",
-            Assets = [@"^realesrgan-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"], ReleaseScanDepth = 10,
+            Folder = "realesrgan-ncnn-vulkan", Executable = Exe("realesrgan-ncnn-vulkan"), Repo = "xinntao/Real-ESRGAN",
+            Assets = [Ncnn("realesrgan")], ReleaseScanDepth = 10,
             Homepage = "https://github.com/xinntao/Real-ESRGAN",
-            Notes = "Universal macOS build (Vulkan through MoltenVK). Models: realesr-animevideov3 x2/x3/x4, x4plus, x4plus-anime.",
+            Notes = (Win ? "Windows build (Vulkan: NVIDIA, AMD or Intel GPUs). " : "Universal macOS build (Vulkan through MoltenVK). ") + "Models: realesr-animevideov3 x2/x3/x4, x4plus, x4plus-anime.",
         },
         new()
         {
             Id = RealCugan, Name = "Real-CUGAN (ncnn-vulkan)", Category = ToolCategory.Engine,
-            Folder = "realcugan-ncnn-vulkan", Executable = "realcugan-ncnn-vulkan", Repo = "nihui/realcugan-ncnn-vulkan",
-            Assets = [@"^realcugan-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "realcugan-ncnn-vulkan", Executable = Exe("realcugan-ncnn-vulkan"), Repo = "nihui/realcugan-ncnn-vulkan",
+            Assets = [Ncnn("realcugan")],
             Homepage = "https://github.com/nihui/realcugan-ncnn-vulkan",
             Notes = "Anime upscaler with denoise levels. Models: se, pro, nose.",
         },
         new()
         {
             Id = Waifu2x, Name = "waifu2x (ncnn-vulkan)", Category = ToolCategory.Engine,
-            Folder = "waifu2x-ncnn-vulkan", Executable = "waifu2x-ncnn-vulkan", Repo = "nihui/waifu2x-ncnn-vulkan",
-            Assets = [@"^waifu2x-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "waifu2x-ncnn-vulkan", Executable = Exe("waifu2x-ncnn-vulkan"), Repo = "nihui/waifu2x-ncnn-vulkan",
+            Assets = [Ncnn("waifu2x")],
             Homepage = "https://github.com/nihui/waifu2x-ncnn-vulkan",
             Notes = "Models: cunet, upconv_7 anime, upconv_7 photo.",
         },
         new()
         {
             Id = RealSr, Name = "RealSR (ncnn-vulkan)", Category = ToolCategory.Engine,
-            Folder = "realsr-ncnn-vulkan", Executable = "realsr-ncnn-vulkan", Repo = "nihui/realsr-ncnn-vulkan",
-            Assets = [@"^realsr-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "realsr-ncnn-vulkan", Executable = Exe("realsr-ncnn-vulkan"), Repo = "nihui/realsr-ncnn-vulkan",
+            Assets = [Ncnn("realsr")],
             Homepage = "https://github.com/nihui/realsr-ncnn-vulkan",
             Notes = "4x upscaler for real-world photos (DF2K, DF2K_JPEG for JPEG artefacts).",
         },
         new()
         {
             Id = Srmd, Name = "SRMD (ncnn-vulkan)", Category = ToolCategory.Engine,
-            Folder = "srmd-ncnn-vulkan", Executable = "srmd-ncnn-vulkan", Repo = "nihui/srmd-ncnn-vulkan",
-            Assets = [@"^srmd-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "srmd-ncnn-vulkan", Executable = Exe("srmd-ncnn-vulkan"), Repo = "nihui/srmd-ncnn-vulkan",
+            Assets = [Ncnn("srmd")],
             Homepage = "https://github.com/nihui/srmd-ncnn-vulkan",
             Notes = "2x-4x upscaler with 11 denoise levels, for noisy or blurry sources.",
         },
         new()
         {
             Id = Rife, Name = "RIFE (ncnn-vulkan)", Category = ToolCategory.Interpolation,
-            Folder = "rife-ncnn-vulkan", Executable = "rife-ncnn-vulkan", Repo = "nihui/rife-ncnn-vulkan",
-            Assets = [@"^rife-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "rife-ncnn-vulkan", Executable = Exe("rife-ncnn-vulkan"), Repo = "nihui/rife-ncnn-vulkan",
+            Assets = [Ncnn("rife")],
             Homepage = "https://github.com/nihui/rife-ncnn-vulkan",
             Notes = "Frame interpolation (2x-4x frame rate). Fast; v4 / v4.6 models allow any multiplier.",
         },
         new()
         {
             Id = Cain, Name = "CAIN (ncnn-vulkan)", Category = ToolCategory.Interpolation, Optional = true,
-            Folder = "cain-ncnn-vulkan", Executable = "cain-ncnn-vulkan", Repo = "nihui/cain-ncnn-vulkan",
-            Assets = [@"^cain-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"],
+            Folder = "cain-ncnn-vulkan", Executable = Exe("cain-ncnn-vulkan"), Repo = "nihui/cain-ncnn-vulkan",
+            Assets = [Ncnn("cain")],
             Homepage = "https://github.com/nihui/cain-ncnn-vulkan",
             Notes = "Frame interpolation, 2x only.",
         },
         new()
         {
-            // 20220728 crashes (segmentation fault) on Apple GPUs through MoltenVK; 20210210 works.
+            // 20220728 crashes on Apple GPUs (MoltenVK) and on Windows (RTX 5090 and Radeon iGPU, access violation); 20210210 works.
             Id = Dain, Name = "DAIN (ncnn-vulkan)", Category = ToolCategory.Interpolation, Optional = true,
-            Folder = "dain-ncnn-vulkan", Executable = "dain-ncnn-vulkan", Repo = "nihui/dain-ncnn-vulkan",
-            Assets = [@"^dain-ncnn-vulkan-(?<ver>\d+)-macos\.zip$"], ExcludeTags = ["20220728"],
+            Folder = "dain-ncnn-vulkan", Executable = Exe("dain-ncnn-vulkan"), Repo = "nihui/dain-ncnn-vulkan",
+            Assets = [Ncnn("dain")], ExcludeTags = ["20220728"],
             Homepage = "https://github.com/nihui/dain-ncnn-vulkan",
-            Notes = "Depth-aware frame interpolation: slow, sometimes cleaner on large motion. Uses the 2021 build (the 2022 one crashes on Apple GPUs).",
+            Notes = "Depth-aware frame interpolation: slow, sometimes cleaner on large motion. Uses the 2021 build (the 2022 one crashes on Apple GPUs and on Windows).",
         },
         new()
         {
             Id = Python, Name = "Python + PyTorch + spandrel", Category = ToolCategory.Python,
-            Folder = "Python", Executable = "python3", Source = ToolSourceKind.PythonTorch,
+            Folder = "Python", Executable = Win ? "python.exe" : "python3", Source = ToolSourceKind.PythonTorch,
             Homepage = "https://github.com/chaiNNer-org/spandrel",
-            Notes = "Private Python 3.13 (python-build-standalone) with PyTorch on the Apple GPU (MPS) and spandrel, which loads OpenModelDB models. About 1 GB.",
+            Notes = "Private Python 3.13 (python-build-standalone) with PyTorch " + (Win ? "(CUDA build for NVIDIA GPUs, CPU otherwise)" : "on the Apple GPU (MPS)") + " and spandrel, which loads OpenModelDB models. " + (Win ? "About 3-5 GB." : "About 1 GB."),
         },
         new()
         {
@@ -161,7 +181,7 @@ public static class ToolCatalog
             PipPackages = ["omegaconf", "diffusers", "peft", "rotary_embedding_torch", "opencv-python-headless", "gguf", "psutil", "tqdm"],
             CheckImports = ["omegaconf", "diffusers", "peft", "rotary_embedding_torch", "cv2", "gguf"],
             Homepage = "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
-            Notes = "ByteDance's one-step diffusion video restorer (Apache-2.0), run in the private Python on the Apple GPU. " +
+            Notes = "ByteDance's one-step diffusion video restorer (Apache-2.0), run in the private Python on the GPU. " +
                     "Very slow but the most detailed result. Models (3B: 7.3 GB, 7B: 17 GB) download on first use.",
         },
         new()
@@ -172,8 +192,8 @@ public static class ToolCatalog
             PipPackages = ["einops", "imageio", "imageio-ffmpeg", "opencv-python-headless", "safetensors", "tqdm"],
             CheckImports = ["imageio", "imageio_ffmpeg", "cv2", "einops"],
             Homepage = "https://github.com/OpenImagingLab/FlashVSR_Plus",
-            Notes = "Streaming diffusion video upscaler (Apache-2.0). Its sparse-attention kernels are CUDA-only, so on a Mac it " +
-                    "uses PyTorch attention: practical up to about 720p output. Models (7 GB each) download on first use.",
+            Notes = "Streaming diffusion video upscaler (Apache-2.0). Uses PyTorch attention (the upstream sparse-attention kernels are not " +
+                    "installed): practical up to about 720p-1080p output. Models (7 GB each) download on first use.",
         },
         new()
         {

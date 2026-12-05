@@ -108,10 +108,10 @@ public static class Upscaler
         ctx.Log($"{Path.GetFileName(input)} -> {output}");
         if (torch is not null)
             ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model} ({torch.Architecture}, x{torch.Scale}), " +
-                    $"{(ctx.Engine.Gpu == "cpu" ? "CPU" : "GPU (MPS)")}, {(ctx.Engine.Fp16 && torch.SupportsHalf && ctx.Engine.Gpu != "cpu" ? "fp16" : "fp32")}" +
+                    $"{(ctx.Engine.Gpu == "cpu" ? "CPU" : Hardware.SystemHardware.TorchDeviceLabel)}, {(ctx.Engine.Fp16 && torch.SupportsHalf && ctx.Engine.Gpu != "cpu" ? "fp16" : "fp32")}" +
                     (ctx.Engine.TileSize > 0 ? $", tile {ctx.Engine.TileSize}" : ""));
         else if (engine.IsDiffusion)
-            ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, Apple GPU (MPS)" +
+            ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, {Hardware.SystemHardware.TorchDeviceLabel}" +
                     (ctx.Engine.Engine == EngineKind.Supir ? $", {(ctx.Engine.Steps > 0 ? ctx.Engine.Steps : 50)} steps" : ""));
         else
             ctx.Log($"Engine: {engine.Name}, model {ctx.Engine.Model}, x{ctx.Engine.Scale}, " +

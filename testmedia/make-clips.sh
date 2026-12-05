@@ -5,6 +5,7 @@ set -eu
 TOOLS="$1"
 OUT="$2"
 FF="$TOOLS/FFmpeg/ffmpeg"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) FF="$FF.exe";; esac
 mkdir -p "$OUT"
 cd "$OUT"
 

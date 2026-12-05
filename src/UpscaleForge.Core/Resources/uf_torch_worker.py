@@ -1,8 +1,9 @@
 """
-UpscaleForge PyTorch worker: runs any spandrel-supported model (OpenModelDB) on the Apple GPU (MPS).
+UpscaleForge PyTorch worker: runs any spandrel-supported model (OpenModelDB) on the GPU:
+CUDA (NVIDIA, Windows) or MPS (Apple Silicon).
 
   --info MODEL                      print the model's properties as one JSON line and exit
-  --model MODEL --width W --height H [--tile N] [--fp16 0|1] [--device mps|cpu]
+  --model MODEL --width W --height H [--tile N] [--fp16 0|1] [--device cuda|mps|cpu]
                                     read raw rgb48le frames (W*H*6 bytes each) from stdin until EOF and write
                                     the upscaled rgb48le frames to stdout. Progress and errors go to stderr.
 
@@ -30,10 +31,20 @@ def log(*parts):
 def pick_device(name):
     if name == "cpu":
         return torch.device("cpu")
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True  # every frame has the same size
+        return torch.device("cuda")
     if torch.backends.mps.is_available():
         return torch.device("mps")
-    log("WARNING MPS is not available; running on the CPU")
+    log("WARNING no GPU is available to PyTorch (CUDA or MPS); running on the CPU")
     return torch.device("cpu")
+
+
+def empty_cache(device):
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    elif device.type == "mps":
+        torch.mps.empty_cache()
 
 
 def load(path, device, fp16):
@@ -98,8 +109,7 @@ class Upscaler:
             except RuntimeError as e:
                 if "out of memory" not in str(e).lower() and "invalid buffer size" not in str(e).lower():
                     raise
-                if self.device.type == "mps":
-                    torch.mps.empty_cache()
+                empty_cache(self.device)
                 h, w = x.shape[2], x.shape[3]
                 new = 512 if self.tile <= 0 else self.tile // 2
                 new = min(new, max(h, w) // 2 if self.tile <= 0 else new)
@@ -198,7 +208,7 @@ def main():
     ap.add_argument("--height", type=int)
     ap.add_argument("--tile", type=int, default=0)
     ap.add_argument("--fp16", type=int, default=1)
-    ap.add_argument("--device", default="mps")
+    ap.add_argument("--device", default="auto")
     args = ap.parse_args()
     if args.info:
         info(args.info)

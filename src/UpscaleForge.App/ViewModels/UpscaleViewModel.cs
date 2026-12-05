@@ -368,7 +368,7 @@ public partial class UpscaleViewModel : ObservableObject
 
             var gpus = new List<GpuOption>
             {
-                info.IsTorch || info.IsDiffusion ? new("auto", "Apple GPU (PyTorch MPS)") : new("auto", "Auto (Apple GPU via Metal)"),
+                info.IsTorch || info.IsDiffusion ? new("auto", Core.Hardware.SystemHardware.TorchDeviceLabel) : new("auto", Core.Hardware.SystemHardware.VulkanLabel),
             };
             if (info.SupportsCpu) gpus.Add(new("cpu", "CPU (slow)"));
             Replace(GpuOptions, gpus);
@@ -481,7 +481,7 @@ public partial class UpscaleViewModel : ObservableObject
         : "FFV1 and lossless HEVC are written to MKV.";
     public bool VidzInstalled => VidzBridge.IsInstalled;
     public string VidzNote => VidzBridge.IsInstalled ? "Opens each finished video in Vidz for the x265 / AV1 encode."
-        : "Vidz.app was not found in /Applications.";
+        : VidzBridge.NotFoundMessage;
 
     partial void OnSelectedCodecChanged(CodecOption value) => _output.VideoCodec = value.Codec;
     partial void OnSelectedImageFormatChanged(ImageFormat value) => _output.ImageFormat = value;

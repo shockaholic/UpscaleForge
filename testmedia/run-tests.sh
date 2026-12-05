@@ -1,18 +1,21 @@
 #!/bin/sh
 # End-to-end upscale matrix against the synthetic clips from make-clips.sh.
-#   testmedia/run-tests.sh [gpu|cpu|diffusion]
-# gpu (default): every engine on the Mac's GPU. Run this on a real Mac.
+#   testmedia/run-tests.sh [gpu|cpu|torchcpu|diffusion]
+# gpu (default): every engine on the GPU. Run this on a real Mac or a PC with a GPU (Windows: Git Bash).
 # cpu: Real-CUGAN, RealSR, RIFE and PyTorch on the CPU (GitHub's macOS runners have no usable GPU), still covering
 #      the decode -> chunk -> encode -> mux pipeline, every output codec, resume and images.
+# torchcpu: only the PyTorch engine on the CPU (GitHub Windows runners have no Vulkan driver for the ncnn engines).
 cd "$(dirname "$0")/.."
 MODE="${1:-gpu}"
-X=./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke
+# Windows: run with Git Bash. Native programs get Windows paths (pwd -W) and .exe names.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; E=.exe;; *) WIN=0; E=;; esac
+X=./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke$E
 C=testmedia/clips
-O="$(pwd)/testmedia/out"
+if [ "$WIN" = 1 ]; then O="$(pwd -W)/testmedia/out"; else O="$(pwd)/testmedia/out"; fi
 rm -rf "$O"; mkdir -p "$O"
-ROOT="${UPSCALEFORGE_ROOT:-$HOME/Library/Application Support/UpscaleForge}"
-FP="$ROOT/Tools/FFmpeg/ffprobe"
-FF="$ROOT/Tools/FFmpeg/ffmpeg"
+if [ "$WIN" = 1 ]; then ROOT="${UPSCALEFORGE_ROOT:-$LOCALAPPDATA/UpscaleForge}"; else ROOT="${UPSCALEFORGE_ROOT:-$HOME/Library/Application Support/UpscaleForge}"; fi
+FP="$ROOT/Tools/FFmpeg/ffprobe$E"
+FF="$ROOT/Tools/FFmpeg/ffmpeg$E"
 
 run() {
   name=$1; shift
@@ -85,6 +88,8 @@ if [ "$MODE" = gpu ]; then
   expect 'short_cain-2x.mov' 256 120 0 0
   run dain_only            $C/short.mp4 interp=Dain iskip=1 chunk=25
   expect 'short_best-2x.mkv' 256 120 0 0
+elif [ "$MODE" = torchcpu ]; then
+  : # no Vulkan driver (GitHub Windows runners): only the PyTorch engine below, on the CPU
 else
   run cugan_cpu_prores     $C/sd_clip.mkv engine=RealCugan gpu=cpu scale=2 codec=ProRes422HQ chunk=40
   expect 'sd_clip_realcugan-se-x2-n-1.mkv' 640 120 1 2
@@ -108,9 +113,10 @@ fi
 # Models folder (the harness downloads it from OpenModelDB with --getmodel). cpu mode runs it on the CPU.
 TM=2x-DigitalFlim-SuperUltraCompact.pth
 TORCH=0
-[ -x "$ROOT/Tools/Python/bin/python3" ] && [ -f "$ROOT/Models/$TM" ] && TORCH=1
+PY="$ROOT/Tools/Python/bin/python3"; [ "$WIN" = 1 ] && PY="$ROOT/Tools/Python/python.exe"
+[ -x "$PY" ] && [ -f "$ROOT/Models/$TM" ] && TORCH=1
 if [ "$TORCH" = 1 ]; then
-  TG=""; [ "$MODE" = cpu ] && TG="gpu=cpu"
+  TG=""; { [ "$MODE" = cpu ] || [ "$MODE" = torchcpu ]; } && TG="gpu=cpu"
   run torch_compact_prores $C/sd_clip.mkv engine=PyTorch model=$TM codec=ProRes422HQ $TG
   expect 'sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv' 640 120 1 2
   run torch_compact_hevc   $C/short.mp4 engine=PyTorch model=$TM codec=HevcLossless chunk=25 $TG
@@ -163,10 +169,10 @@ resume_test() {
 }
 
 # Stop once 40% is done: two of four segments are finished, the third is in progress and must be redone.
-G=""; IG=""; [ "$MODE" = cpu ] && { G="gpu=cpu"; IG="igpu=cpu"; }
-resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 640 1 engine=RealCugan scale=2 $G
+G=""; IG=""; { [ "$MODE" = cpu ] || [ "$MODE" = torchcpu ]; } && { G="gpu=cpu"; IG="igpu=cpu"; }
+[ "$MODE" != torchcpu ] && resume_test ncnn sd_clip_realcugan-se-x2-n-1.mkv 0.4 640 1 engine=RealCugan scale=2 $G
 [ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 640 1 engine=PyTorch model=$TM $G
-resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
+[ "$MODE" != torchcpu ] && resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
 
 # Output size: the engine scale is picked per file, FFmpeg resizes; fixed sizes get square pixels.
 # size <file> <width>x<height> <sar>
@@ -175,6 +181,7 @@ size() {
   got=$("$FP" -v error -select_streams v:0 -show_entries stream=width,height,sample_aspect_ratio -of csv=p=0:s=x "$f" 2>/dev/null)
   [ "$got" = "$2x$3" ] && echo "  check ok   $1: $got" || echo "  CHECK FAILED $1: '$got' (want $2x$3)"
 }
+if [ "$MODE" != torchcpu ]; then
 echo "output size:"
 run size_dvd_480p_fit    $C/dvd.mpg engine=RealCugan $G res=640x480 codec=FFV1
 size 'dvd_realcugan-se-x2-n-1_640x480.mkv' 640x480 1:1
@@ -184,11 +191,13 @@ run size_clip_original   $C/sd_clip.mkv engine=RealCugan $G noise=1 res=original
 size 'sd_clip_realcugan-se-x2-n1_320x180.mkv' 320x180 1:1
 run size_alpha_pad       $C/alpha.png engine=RealCugan $G res=custom cw=500 ch=500 fit=Pad
 size 'alpha_realcugan-se-x3-n-1_500x500.png' 500x500 1:1
+fi
 
 # Player: frame-exact seeks (MPEG-PS with open GOPs, MKV) and a preview encode that starts on the chosen frame.
 echo "player:"
 $X --grab $C/dvd.mpg 0 1 14 15 44 45 88 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
 $X --grab $C/sd_clip.mkv 0 29 30 119 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
+if [ "$MODE" != torchcpu ]; then
 printf "%-24s " preview_dvd
 pv=$($X --upscale $C/dvd.mpg engine=RealCugan scale=2 $G codec=FFV1 preview=1.4348 plen=1 2>&1 | sed -n 's/^DONE \(.*\) in [0-9.]*s$/\1/p')
 if [ -f "$pv" ]; then
@@ -207,6 +216,7 @@ if [ -f "$pv" ]; then
   done
 else
   echo "FAILED (no preview file)"
+fi
 fi
 
 echo "outputs:"

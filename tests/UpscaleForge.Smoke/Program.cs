@@ -22,7 +22,7 @@ using UpscaleForge.Core.Tools;
 //   --omdb                             catalog summary: how many models the app can download and run
 //   --models                           inspects and lists the Models folder
 
-Console.WriteLine($"Mac: {MacHardware.Summary}");
+Console.WriteLine($"Hardware: {SystemHardware.Summary} (budget {SystemHardware.MemoryGB} GB, PyTorch {SystemHardware.TorchDevice})");
 Console.WriteLine($"Data folder: {AppPaths.Root}");
 
 if (args.Length > 0 && args[0] == "--selftest") return SelfTest();
@@ -170,11 +170,21 @@ static int SelfTest()
         && DiffusionCatalog.SeedVr2Batch(128, "7b", 1920, 1080) % 4 == 1 && DiffusionCatalog.SeedVr2Batch(16, "7b", 3840, 2160) == 1);
     Check("diffusion: 7B models only from 64 GB", !DiffusionCatalog.For(EngineKind.SeedVR2, 32).Any(m => m.Id.StartsWith("7b"))
                                                    && DiffusionCatalog.For(EngineKind.SeedVR2, 64).Count() == 3);
+    // NVIDIA: a 32 GB card (budget 46) gets 7B (measured on an RTX 5090: 18 GiB at 1080p, batch 5); a 24 GB card does not.
+    Check("diffusion: 7B on NVIDIA from 32 GB VRAM", DiffusionCatalog.For(EngineKind.SeedVR2, 46, 32).Count() == 3
+                                                   && DiffusionCatalog.For(EngineKind.SeedVR2, 34, 24).Count() == 1
+                                                   && Presets.BuiltIn(46, 32).Any(p => p.Engine.Model == "7b")
+                                                   && !Presets.BuiltIn(34, 24).Any(p => p.Engine.Model == "7b")
+                                                   && DiffusionCatalog.SeedVr2Batch(46, "7b", 1920, 1080) == 5);
+    Check("hardware: VRAM counts as VRAM / 0.7", (int)Math.Round(32 / 0.7) == 46);
+    // DRCT-L on an RTX 5090: 720p -> 4K peaks at 29 GB whole-frame, 19 GB with 768 px tiles; presets use 512 px below 48 GB.
+    Check("presets: DRCT-L on NVIDIA from 24 GB VRAM", Presets.BuiltIn(34, 24).Any(p => p.Name.Contains("DRCT"))
+                                                     && !Presets.BuiltIn(23, 16).Any(p => p.Name.Contains("DRCT")));
     Check("diffusion: every big file has a hash and a pinned revision", DiffusionCatalog.All.SelectMany(m => m.Files)
         .All(f => f.Revision.Length == 40 && (f.Size < 10_000_000 || f.Sha256.Length == 64)));
     var dsup = new EngineSettings { Engine = EngineKind.Supir, Model = "nope", Scale = 3, Tta = true };
     EngineCatalog.Normalize(dsup);
-    if (MacHardware.MemoryGB >= 24)
+    if (SystemHardware.MemoryGB >= 24)
         Check("diffusion: SUPIR normalizes to an offered model and scale", dsup.Model == "v0Q" && dsup.Scale is 2 or 4 && !dsup.Tta
                                                                          && EngineCatalog.Tag(dsup).StartsWith("supir-v0Q-x"));
     else
@@ -266,14 +276,17 @@ static async Task<int> PngCheckAsync()
         new Random(w * 31 + h).NextBytes(rgb);
         var file = Path.Combine(Path.GetTempPath(), $"uf-png-{w}x{h}.png");
         await new PngWriter(w, h).WriteAsync(file, rgb, CancellationToken.None);
-        var r = await UpscaleForge.Core.Processes.ProcessRunner.CaptureAsync(new()
-        {
-            FileName = "/bin/sh",
-            Args = ["-c", "\"$0\" -v error -i \"$1\" -f rawvideo -pix_fmt rgb24 - | /usr/bin/shasum -a 256", ToolManager.Require(ToolCatalog.FFmpeg), file],
-        });
+        // FFmpeg decodes the PNG to raw RGB; its SHA-256 must equal the source pixels'.
+        var psi = new System.Diagnostics.ProcessStartInfo(ToolManager.Require(ToolCatalog.FFmpeg))
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var a in new[] { "-v", "error", "-i", file, "-f", "rawvideo", "-pix_fmt", "rgb24", "-" }) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var errTask = p.StandardError.ReadToEndAsync();
+        var got = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(p.StandardOutput.BaseStream)).ToLowerInvariant();
+        await p.WaitForExitAsync();
         var want = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(rgb)).ToLowerInvariant();
-        bool ok = r.Output.StartsWith(want);
-        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} PNG {w}x{h} decodes bit-exact" + (ok ? "" : ": " + r.Output.Trim()));
+        bool ok = got == want;
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} PNG {w}x{h} decodes bit-exact" + (ok ? "" : ": " + (await errTask).Trim()));
         if (!ok) fails++;
         File.Delete(file);
     }

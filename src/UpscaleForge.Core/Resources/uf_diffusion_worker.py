@@ -1,5 +1,6 @@
 """
-UpscaleForge diffusion worker: SeedVR2, FlashVSR+ and SUPIR on the Apple GPU (MPS), in the app's own Python.
+UpscaleForge diffusion worker: SeedVR2, FlashVSR+ and SUPIR on the GPU (CUDA on Windows, MPS on Apple Silicon),
+in the app's own Python.
 
   --engine seedvr2|flashvsr|supir --code DIR --weights DIR --model ID --scale N --input PATH --output PATH
   [--batch N] [--tile N] [--steps N] [--seed N]
@@ -22,12 +23,17 @@ import types
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
 os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.0")
+# SeedVR2's CLI asks for the cudaMallocAsync allocator when it is imported, which is after torch has started here;
+# PyTorch then aborts ("allocator backend parsed at runtime != at load time"). Fix the allocator before torch loads.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "backend:native")
 
 import numpy as np
 import torch
 from PIL import Image
 
-DEV = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+DEV = (torch.device("cuda") if torch.cuda.is_available()
+       else torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu"))
+MPS = DEV.type == "mps"
 
 
 def log(*parts):
@@ -114,6 +120,8 @@ def run_seedvr2(a, frames, out_w, out_h):
 # ---------------------------------------------------------------------------------------------- FlashVSR+
 
 def patch_flashvsr():
+    if DEV.type == "cuda":
+        return  # upstream runs as written on CUDA (PyTorch attention when its sparse kernels are not installed)
     for name in ("set_device", "reset_peak_memory_stats", "synchronize", "empty_cache"):
         setattr(torch.cuda, name, lambda *a, **k: None)
     import models.embeddings as emb
@@ -222,22 +230,23 @@ def run_flashvsr(a, frames, out_w, out_h):
 # ---------------------------------------------------------------------------------------------- SUPIR
 
 def patch_supir(code, weights):
-    _autocast = torch.autocast
+    if MPS:  # upstream autocasts on "cuda"
+        _autocast = torch.autocast
 
-    class autocast_mps(_autocast):
-        def __init__(self, device_type, *args, **kwargs):
-            super().__init__("mps" if device_type == "cuda" else device_type, *args, **kwargs)
+        class autocast_mps(_autocast):
+            def __init__(self, device_type, *args, **kwargs):
+                super().__init__("mps" if device_type == "cuda" else device_type, *args, **kwargs)
 
-    torch.autocast = autocast_mps
-    torch.cuda.amp.autocast = lambda *args, **kwargs: autocast_mps("mps", *args, **kwargs)
+        torch.autocast = autocast_mps
+        torch.cuda.amp.autocast = lambda *args, **kwargs: autocast_mps("mps", *args, **kwargs)
 
     import importlib.util
     kd = types.ModuleType("k_diffusion")  # only k_diffusion.sampling is used; the package __init__ needs training deps
     kd.__path__ = [os.path.dirname(importlib.util.find_spec("k_diffusion").origin)]
     sys.modules["k_diffusion"] = kd
     mac = types.ModuleType("modules.mac_specific")  # SUPIR's tiled VAE expects AUTOMATIC1111's helper module
-    mac.has_mps = True
-    mac.torch_mps_gc = torch.mps.empty_cache
+    mac.has_mps = MPS
+    mac.torch_mps_gc = torch.mps.empty_cache if MPS else (lambda: None)
     mods = types.ModuleType("modules")
     mods.mac_specific = mac
     sys.modules["modules"] = mods
@@ -382,8 +391,8 @@ def main():
     p.add_argument("--steps", type=int, default=50)
     p.add_argument("--seed", type=int, default=42)
     a = p.parse_args()
-    if DEV.type != "mps":
-        log("WARNING the Apple GPU (MPS) is not available; this will be extremely slow on the CPU")
+    if DEV.type == "cpu":
+        log("WARNING no GPU is available to PyTorch (CUDA or MPS); this will be extremely slow on the CPU")
 
     folder = os.path.isdir(a.input)
     names = list_frames(a.input) if folder else [os.path.basename(a.input)]

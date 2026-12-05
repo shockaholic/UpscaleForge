@@ -1,22 +1,30 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using UpscaleForge.Core.Hardware;
 using UpscaleForge.Core.Processes;
 
 namespace UpscaleForge.Core.Tools;
 
 /// <summary>
-/// The app's own Python: a relocatable CPython from python-build-standalone in Tools/Python, with PyTorch (MPS),
-/// torchvision and spandrel installed from PyPI into it. Nothing touches the system or Homebrew Python.
+/// The app's own Python: a relocatable CPython from python-build-standalone in Tools/Python, with PyTorch, torchvision
+/// and spandrel installed into it. Nothing touches the system or Homebrew Python.
+/// <list type="bullet">
+/// <item>macOS: PyTorch from PyPI, which runs on the Apple GPU (MPS).</item>
+/// <item>Windows with an NVIDIA GPU: the CUDA build from download.pytorch.org, for the newest CUDA version the installed
+/// driver supports. Without an NVIDIA GPU: the CPU build from PyPI.</item>
+/// </list>
 /// </summary>
 public static class PythonInstaller
 {
     const string PbsRepo = "astral-sh/python-build-standalone";
+    const string TorchIndex = "https://download.pytorch.org/whl";
     public const int PythonMinor = 13;
 
     /// <summary>Packages installed into the private Python. spandrel pulls in torch, torchvision, safetensors, numpy, einops.</summary>
     public static readonly string[] Packages = ["torch", "torchvision", "spandrel"];
 
-    /// <summary>Full path of the private python3, or null when it is not installed.</summary>
+    /// <summary>Full path of the private Python, or null when it is not installed.</summary>
     public static string? PythonPath() => ToolManager.PathOf(ToolCatalog.Python);
 
     /// <summary>Environment for every run of the private Python.</summary>
@@ -24,10 +32,18 @@ public static class PythonInstaller
     {
         ["PYTHONNOUSERSITE"] = "1",
         ["PYTHONUNBUFFERED"] = "1",
+        ["PYTHONIOENCODING"] = "utf-8",
         ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1",
         ["PIP_DISABLE_PIP_VERSION_CHECK"] = "1",
         ["PIP_CACHE_DIR"] = Path.Combine(AppPaths.DefaultTemp, "pip-cache"),
     };
+
+    /// <summary>Path of the interpreter inside an extracted python-build-standalone folder.</summary>
+    static string RelativeExe => OperatingSystem.IsWindows() ? "python.exe" : Path.Combine("bin", "python3");
+
+    static string PbsAssetPattern => OperatingSystem.IsWindows()
+        ? $@"^cpython-3\.{PythonMinor}\.\d+\+\d+-x86_64-pc-windows-msvc-install_only_stripped\.tar\.gz$"
+        : $@"^cpython-3\.{PythonMinor}\.\d+\+\d+-aarch64-apple-darwin-install_only_stripped\.tar\.gz$";
 
     /// <summary>"3.13.9 · torch 2.15.0 · spandrel 0.4.2": changes whenever any of the three has a new release.</summary>
     public static async Task<AvailableRelease?> FindLatestAsync(AppSettings settings, CancellationToken ct)
@@ -35,7 +51,7 @@ public static class PythonInstaller
         var (asset, _) = await FindPythonAssetAsync(settings, ct);
         if (asset is null) return null;
         var py = Regex.Match(asset.Name, @"cpython-(?<v>3\.\d+\.\d+)").Groups["v"].Value;
-        var torch = await PyPiVersionAsync("torch", ct);
+        var torch = await FindCudaTorchAsync(ct) is { } cuda ? $"{cuda.Version}+{cuda.Tag}" : await PyPiVersionAsync("torch", ct);
         var spandrel = await PyPiVersionAsync("spandrel", ct);
         return new AvailableRelease
         {
@@ -55,7 +71,7 @@ public static class PythonInstaller
         var tag = JsonDocument.Parse(latest).RootElement.GetProperty("tag").GetString()
             ?? throw new InvalidOperationException("python-build-standalone: no latest release tag.");
         var rel = await new GitHubClient(GitHubClient.TokenFrom(settings)).GetReleaseByTagAsync(PbsRepo, tag, ct);
-        var rx = new Regex($@"^cpython-3\.{PythonMinor}\.\d+\+\d+-aarch64-apple-darwin-install_only_stripped\.tar\.gz$");
+        var rx = new Regex(PbsAssetPattern);
         return (rel.Assets.FirstOrDefault(a => rx.IsMatch(a.Name)), tag);
     }
 
@@ -64,6 +80,48 @@ public static class PythonInstaller
         var json = await GitHubClient.Http.GetStringAsync($"https://pypi.org/pypi/{package}/json", ct);
         return JsonDocument.Parse(json).RootElement.GetProperty("info").GetProperty("version").GetString() ?? "?";
     }
+
+    // ------------------------------------------------------------------ CUDA builds (Windows)
+
+    /// <summary>Highest CUDA version the NVIDIA driver supports, as 124 / 128 / 134 (from nvidia-smi's header).</summary>
+    public static int? DriverCudaVersion()
+    {
+        if (!SystemHardware.HasCuda) return null;
+        try
+        {
+            var psi = new ProcessStartInfo("nvidia-smi")
+                { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var text = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(10_000);
+            var m = Regex.Match(text, @"CUDA (?:UMD )?Version:\s*(?<maj>\d+)\.(?<min>\d)");
+            return m.Success ? int.Parse(m.Groups["maj"].Value) * 10 + int.Parse(m.Groups["min"].Value) : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// The newest torch with a CUDA wheel for this Python on this platform, built for a CUDA version the driver
+    /// supports (cu128 or newer, which every RTX 50-series card needs). Null without an NVIDIA GPU (and on macOS).
+    /// </summary>
+    public static async Task<(string Version, string Tag)?> FindCudaTorchAsync(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return null;
+        if (DriverCudaVersion() is not { } driver) return null;
+        var html = await GitHubClient.Http.GetStringAsync($"{TorchIndex}/torch/", ct);
+        string platform = OperatingSystem.IsWindows() ? "win_amd64" : "manylinux_2_28_x86_64";
+        var rx = new Regex($@"torch-(?<v>\d+\.\d+\.\d+)\+cu(?<cu>\d+)-cp3{PythonMinor}-cp3{PythonMinor}-{platform}\.whl");
+        var best = rx.Matches(html)
+            .Select(m => (Version: m.Groups["v"].Value, Cu: int.Parse(m.Groups["cu"].Value)))
+            .Where(x => x.Cu <= driver && x.Cu >= 128)
+            .Distinct()
+            .OrderByDescending(x => Version.Parse(x.Version)).ThenByDescending(x => x.Cu)
+            .FirstOrDefault();
+        return best.Version is null ? null : (best.Version, "cu" + best.Cu);
+    }
+
+    // ------------------------------------------------------------------ install
 
     /// <summary>Downloads Python, installs the packages into it, checks that torch sees the GPU, then swaps it into place.</summary>
     public static async Task<InstalledTool> InstallAsync(ToolDefinition def, AvailableRelease release, AppSettings settings,
@@ -80,11 +138,21 @@ public static class PythonInstaller
             // The archive holds one top-level "python" folder, which ExtractAsync flattens into staging.
             await ArchiveExtractor.ExtractAsync(tar, staging, ct);
             Platform.MakeFolderExecutable(staging);
-            var python = Path.Combine(staging, "bin", "python3");
-            if (!File.Exists(python)) throw new InvalidOperationException("bin/python3 was not found in " + release.AssetName);
+            var python = Path.Combine(staging, RelativeExe);
+            if (!File.Exists(python)) throw new InvalidOperationException($"{RelativeExe} was not found in " + release.AssetName);
 
             await PipAsync(python, ["install", "--upgrade", "pip"], "Updating pip", Report, ct);
-            await PipAsync(python, ["install", "--upgrade", .. Packages], "Installing PyTorch and spandrel", Report, ct);
+            if (await FindCudaTorchAsync(ct) is { } cuda)
+            {
+                // torch and torchvision from the CUDA index (it also mirrors their dependencies), the rest from PyPI.
+                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}", "torchvision", "--index-url", $"{TorchIndex}/{cuda.Tag}"],
+                    $"Installing PyTorch {cuda.Version} for CUDA ({cuda.Tag})", Report, ct);
+                await PipAsync(python, ["install", "--upgrade", "spandrel"], "Installing spandrel", Report, ct);
+            }
+            else
+            {
+                await PipAsync(python, ["install", "--upgrade", .. Packages], "Installing PyTorch and spandrel", Report, ct);
+            }
             // Diffusion engines keep their packages in this Python: put them back into the new one.
             foreach (var d in ToolCatalog.All.Where(t => t.Source == ToolSourceKind.PythonSource && ToolManager.GetInstalled(t) is not null))
                 await PythonSourceInstaller.InstallPackagesAsync(python, d, Report, ct);
@@ -93,27 +161,34 @@ public static class PythonInstaller
             var check = await ProcessRunner.CaptureAsync(new()
             {
                 FileName = python,
-                Args = ["-c", "import platform, torch, spandrel; print(platform.python_version(), torch.__version__, spandrel.__version__, torch.backends.mps.is_available())"],
+                Args = ["-c", "import platform, torch, spandrel; print(platform.python_version(), torch.__version__, spandrel.__version__, " +
+                              "'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')"],
                 Environment = Environment(),
             }, ct, 300_000);
             if (!check.Success) throw new InvalidOperationException("PyTorch does not load:\n" + check.Output.Trim());
-            var parts = check.Output.Trim().Split('\n').Last().Split(' ');
+            var parts = check.Output.Trim().Split('\n').Last().Trim().Split(' ');
             var version = VersionString(parts[0], parts[1], parts[2]);
+            var device = parts.ElementAtOrDefault(3) ?? "cpu";
 
             var target = ToolManager.FolderOf(def);
             var backup = target + ".old";
             if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            if (Directory.Exists(target)) Directory.Move(target, backup);
-            Directory.Move(staging, target);
+            if (Directory.Exists(target)) Platform.MoveDirectory(target, backup);
+            Platform.MoveDirectory(staging, target);
             var info = new InstalledTool
             {
                 Version = version,
                 Asset = release.AssetName,
-                ExecutablePath = Path.Combine("bin", "python3"),
+                ExecutablePath = RelativeExe,
                 InstalledAt = DateTimeOffset.Now,
             };
             ToolManager.WriteMarker(def, info);
-            Report($"Installed {version}" + (parts.ElementAtOrDefault(3) == "True" ? " (GPU: MPS)" : " (no MPS: CPU only)"), 1);
+            Report($"Installed {version}" + device switch
+            {
+                "cuda" => " (GPU: CUDA)",
+                "mps" => " (GPU: MPS)",
+                _ => " (no GPU: CPU only)",
+            }, 1);
             return info;
         }
         finally

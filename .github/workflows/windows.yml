@@ -1,0 +1,108 @@
+name: Windows (x64)
+
+# Builds the portable UpscaleForge folder for Windows x64, installs FFmpeg, the engines and the private Python, runs
+# test upscales and, for a version tag (v0.7.0 ...), attaches UpscaleForge-x.y.z-windows-x64.zip to that release.
+# GitHub's Windows runners have no GPU and no Vulkan driver, so the ncnn engines cannot start there: CI runs the
+# pipeline with the PyTorch engine on the CPU (a tiny OpenModelDB model). The full GPU matrix runs on a real PC:
+# testmedia/run-tests.sh gpu (Git Bash).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-test:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      UPSCALEFORGE_ROOT: ${{ github.workspace }}\.uf-root
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      GITHUB_TOKEN: ${{ github.token }}   # tool release lookups (avoids the anonymous API rate limit)
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        run: dotnet build UpscaleForge.sln -c Debug
+
+      - name: Self-test
+        run: ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke.exe --selftest
+
+      - name: Install tools (FFmpeg, Real-ESRGAN, Real-CUGAN, waifu2x, Python + PyTorch)
+        run: |
+          mkdir -p "$UPSCALEFORGE_ROOT"
+          ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke.exe --install | tee install.log
+          if grep -q '^FAIL' install.log; then exit 1; fi
+
+      - name: OpenModelDB catalog and a test model
+        run: |
+          ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke.exe --omdb | tee -a install.log
+          ./tests/UpscaleForge.Smoke/bin/Debug/net10.0/UpscaleForge.Smoke.exe --getmodel 2x-DigitalFlim-SuperUltraCompact | tee -a install.log
+          if grep -q '^FAIL' install.log; then exit 1; fi
+
+      - name: Make test clips
+        run: sh testmedia/make-clips.sh "$UPSCALEFORGE_ROOT/Tools" testmedia/clips
+
+      - name: Test upscales (PyTorch on the CPU)
+        run: |
+          sh testmedia/run-tests.sh torchcpu | tee results.txt
+          echo '### Windows test upscales (PyTorch on the CPU)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat results.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if grep -Eq 'FAILED|FAIL |Unhandled|Exception|tests skipped' results.txt; then exit 1; fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: upscaleforge-windows-logs
+          path: |
+            install.log
+            results.txt
+          if-no-files-found: ignore
+
+      - name: Build the portable zip
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content src/UpscaleForge.App/UpscaleForge.App.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $version = $env:GITHUB_REF -replace '^refs/tags/v', '' }
+          "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          ./build/windows/make-zip.ps1 $version "$env:RUNNER_TEMP\app"
+
+      - name: Smoke-launch the app
+        shell: pwsh
+        run: |
+          $env:UPSCALEFORGE_ROOT = "$env:RUNNER_TEMP\launch-root"
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\app\UpscaleForge\UpscaleForge.exe" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "UpscaleForge exited early (code $($p.ExitCode))"; exit 1 }
+          Write-Host "UpscaleForge is running"; Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: UpscaleForge-windows-x64
+          path: ${{ runner.temp }}/app/UpscaleForge-*-windows-x64.zip
+
+      - name: Attach to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release is created by whichever workflow (macOS or Windows) gets there first.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "UpscaleForge $VERSION" --generate-notes --verify-tag ||
+            sleep 15
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/app/UpscaleForge-*-windows-x64.zip --clobber

@@ -1,8 +1,10 @@
 # UpscaleForge
 
-AI image and video upscaler for Apple Silicon Macs (M-series), modeled on
+AI image and video upscaler for Apple Silicon Macs (M-series) and Windows x64 PCs, modeled on
 [Waifu2x-Extension-GUI](https://github.com/AaronFeng753/Waifu2x-Extension-GUI). C# / .NET 10 + Avalonia,
-same structure and CI as [Vidz](https://github.com/shockaholic/Vidz).
+same structure and CI as [Vidz](https://github.com/shockaholic/Vidz). On a Mac the AI models run on the Apple GPU
+(Metal / MPS); on Windows the PyTorch and diffusion engines run on NVIDIA GPUs through CUDA, and the ncnn engines
+on any Vulkan GPU (NVIDIA, AMD, Intel).
 
 > Status: **step 3 of 4**. Image and video upscaling with Real-ESRGAN, Real-CUGAN, waifu2x, RealSR, SRMD and any
 > OpenModelDB model through PyTorch on the Apple GPU; RIFE / CAIN / DAIN frame interpolation; presets, a batch
@@ -11,14 +13,33 @@ same structure and CI as [Vidz](https://github.com/shockaholic/Vidz).
 
 ## Download
 
-Releases carry `UpscaleForge-x.y.z-macos-arm64.zip`. The app is ad-hoc signed (no Apple Developer ID): on first
-launch open **System Settings → Privacy & Security** and click **Open Anyway**.
+Releases carry `UpscaleForge-x.y.z-macos-arm64.zip` and `UpscaleForge-x.y.z-windows-x64.zip`.
 
-On first start the **Tools** tab opens. Click **Install / update all**: it downloads FFmpeg (Apple Silicon build
-from ffmpeg.martin-riedl.de), the engines from their GitHub releases, and a private Python
-([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) with PyTorch and spandrel
-(about 1 GB) into `~/Library/Application Support/UpscaleForge/Tools`. Versions are never hard-coded; each check
+- **macOS**: the app is ad-hoc signed (no Apple Developer ID): on first launch open **System Settings → Privacy &
+  Security** and click **Open Anyway**. Data folder: `~/Library/Application Support/UpscaleForge`.
+- **Windows**: unzip the `UpscaleForge` folder anywhere with room for models and run `UpscaleForge.exe` (portable,
+  self-contained: no .NET install). SmartScreen may warn because the exe is not code-signed: *More info → Run
+  anyway*. Tools, Models, Settings, Logs and Temp are created next to the exe, like Vidz (if that folder is not
+  writable, e.g. Program Files, `%LOCALAPPDATA%\UpscaleForge` is used).
+
+On first start the **Tools** tab opens. Click **Install / update all**: it downloads FFmpeg (Mac: Apple Silicon
+build from ffmpeg.martin-riedl.de; Windows: BtbN's static win64 GPL build of the newest release), the engines from
+their GitHub releases, and a private Python
+([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) with PyTorch and spandrel into
+`Tools`. On Windows with an NVIDIA GPU, PyTorch is the CUDA build from download.pytorch.org for the newest CUDA
+version the installed driver supports (about 3-5 GB; RTX 50-series cards need CUDA 12.8 or newer, which recent
+drivers have); without one it is the CPU build. On a Mac it is about 1 GB. Versions are never hard-coded; each check
 reads the newest release. Nothing is installed into the system Python or Homebrew.
+
+**Memory budget.** Presets, tile sizes and which diffusion models are offered depend on memory. On a Mac that is
+the unified memory. On Windows it is the NVIDIA card's VRAM, counted as VRAM / 0.7 because a dedicated card can use
+nearly all of it while a Mac's GPU gets about 70% of unified memory (an RTX 5090's 32 GB ≈ a 46 GB Mac, 24 GB ≈ 34).
+The Tools tab shows the machine and its budget. Two models are also offered by VRAM, from measurements on an RTX 5090:
+SeedVR2 7B from 32 GB (18 GiB in use at 1080p with the batch of 5 the app picks; about 0.5 fps) and the DRCT-L
+photo preset from 24 GB (720p → 4K: 19 GB with 768 px tiles; the preset uses 512 px). On that card SeedVR2 3B runs at
+about 0.7 fps at 1080p.
+
+DAIN uses its 2021 build on both platforms: the 2022 build crashes on Apple GPUs and on Windows.
 
 ## Using it
 
@@ -193,8 +214,15 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.6.0 out      # UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.7.0 out      # macOS: UpscaleForge.app + zip
 ```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.7.0 out   # Windows: portable folder + zip
+```
+
+On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
+harness and of dev builds is `%LOCALAPPDATA%\UpscaleForge`).
 
 ### Tests
 
@@ -228,6 +256,12 @@ which diffusion models are offered).
 
 GitHub's macOS runners have no usable GPU, so CI (`.github/workflows/macos.yml`) runs the CPU matrix, builds the
 app bundle, smoke-launches it and attaches the zip to tagged releases. Run the GPU matrix on a real Mac.
+The Windows runners have neither a GPU nor a Vulkan driver, so `.github/workflows/windows.yml` runs the PyTorch
+engine on the CPU (`run-tests.sh torchcpu`), builds the portable zip, smoke-launches it and attaches it to tagged
+releases. Run the GPU matrix on a PC with a GPU.
+The Windows runners have neither a GPU nor a Vulkan driver, so `.github/workflows/windows.yml` runs the PyTorch
+engine on the CPU (`run-tests.sh torchcpu`), builds the portable zip, smoke-launches it and attaches it to tagged
+releases. Run the GPU matrix on a PC with a GPU.
 
 ## Roadmap
 

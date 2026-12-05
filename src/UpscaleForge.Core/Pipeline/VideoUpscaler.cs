@@ -63,7 +63,7 @@ public static class VideoUpscaler
             ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
                 : torch ? StreamChunkFrames(src.Fps)
                 : upscale && DiffusionCatalog.IsDiffusion(ctx.Engine.Engine) ? DiffusionCatalog.ChunkFrames(ctx.Engine.Engine,
-                    DiffusionCatalog.SeedVr2Batch(Hardware.MacHardware.MemoryGB, ctx.Engine.Model, outW, outH))
+                    DiffusionCatalog.SeedVr2Batch(Hardware.SystemHardware.MemoryGB, ctx.Engine.Model, outW, outH))
                 : AutoChunkFrames(outW, outH),
         };
         // Only whole, existing segments count; anything after the first gap is redone.
