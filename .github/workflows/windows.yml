@@ -1,7 +1,8 @@
-name: Windows (x64)
+name: Windows (x64 and ARM64)
 
-# Builds the portable UpscaleForge folder for Windows x64, installs FFmpeg, the engines and the private Python, runs
-# test upscales and, for a version tag (v0.7.0 ...), attaches UpscaleForge-x.y.z-windows-x64.zip to that release.
+# Builds the portable UpscaleForge folder for Windows x64 and Windows on Arm (each on its own runner, so the ARM64 build
+# is tested natively), installs FFmpeg, the engines and the private Python, runs test upscales and, for a version tag
+# (v0.7.0 ...), attaches UpscaleForge-x.y.z-windows-x64.zip / -windows-arm64.zip to that release.
 # GitHub's Windows runners have no GPU and no Vulkan driver, so the ncnn engines cannot start there: CI runs the
 # pipeline with the PyTorch engine on the CPU (a tiny OpenModelDB model). The full GPU matrix runs on a real PC:
 # testmedia/run-tests.sh gpu (Git Bash).
@@ -17,7 +18,16 @@ permissions:
 
 jobs:
   build-test:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    name: build-test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       UPSCALEFORGE_ROOT: ${{ github.workspace }}\.uf-root
@@ -58,7 +68,7 @@ jobs:
       - name: Test upscales (PyTorch on the CPU)
         run: |
           sh testmedia/run-tests.sh torchcpu | tee results.txt
-          echo '### Windows test upscales (PyTorch on the CPU)' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Windows ${{ matrix.arch }} test upscales (PyTorch on the CPU)' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat results.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -68,7 +78,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: upscaleforge-windows-logs
+          name: upscaleforge-windows-${{ matrix.arch }}-logs
           path: |
             install.log
             results.txt
@@ -80,7 +90,7 @@ jobs:
           $version = ([xml](Get-Content src/UpscaleForge.App/UpscaleForge.App.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $version = $env:GITHUB_REF -replace '^refs/tags/v', '' }
           "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          ./build/windows/make-zip.ps1 $version "$env:RUNNER_TEMP\app"
+          ./build/windows/make-zip.ps1 $version "$env:RUNNER_TEMP\app" win-${{ matrix.arch }}
 
       - name: Smoke-launch the app
         shell: pwsh
@@ -93,8 +103,8 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: UpscaleForge-windows-x64
-          path: ${{ runner.temp }}/app/UpscaleForge-*-windows-x64.zip
+          name: UpscaleForge-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/app/UpscaleForge-*-windows-${{ matrix.arch }}.zip
 
       - name: Attach to the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -105,4 +115,4 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "UpscaleForge $VERSION" --generate-notes --verify-tag ||
             sleep 15
-          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/app/UpscaleForge-*-windows-x64.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/app/UpscaleForge-*-windows-${{ matrix.arch }}.zip --clobber

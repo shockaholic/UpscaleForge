@@ -13,12 +13,17 @@ namespace UpscaleForge.Core.Tools;
 /// <item>macOS: PyTorch from PyPI, which runs on the Apple GPU (MPS).</item>
 /// <item>Windows with an NVIDIA GPU: the CUDA build from download.pytorch.org, for the newest CUDA version the installed
 /// driver supports. Without an NVIDIA GPU: the CPU build from PyPI.</item>
+/// <item>Windows on Arm with an NVIDIA GPU (RTX Spark): NVIDIA's own win_arm64 CUDA build (pypi.nvidia.com), which
+/// bundles the CUDA runtime and cuDNN for the GB10 (sm_121). download.pytorch.org has no CUDA build for ARM64.</item>
 /// </list>
 /// </summary>
 public static class PythonInstaller
 {
     const string PbsRepo = "astral-sh/python-build-standalone";
     const string TorchIndex = "https://download.pytorch.org/whl";
+    const string NvidiaArmIndex = "https://pypi.nvidia.com/nvtorch_oot";
+
+    static bool WinArm => OperatingSystem.IsWindows() && SystemHardware.IsArm64;
     public const int PythonMinor = 13;
 
     /// <summary>Packages installed into the private Python. spandrel pulls in torch, torchvision, safetensors, numpy, einops.</summary>
@@ -42,7 +47,7 @@ public static class PythonInstaller
     static string RelativeExe => OperatingSystem.IsWindows() ? "python.exe" : Path.Combine("bin", "python3");
 
     static string PbsAssetPattern => OperatingSystem.IsWindows()
-        ? $@"^cpython-3\.{PythonMinor}\.\d+\+\d+-x86_64-pc-windows-msvc-install_only_stripped\.tar\.gz$"
+        ? $@"^cpython-3\.{PythonMinor}\.\d+\+\d+-{(WinArm ? "aarch64" : "x86_64")}-pc-windows-msvc-install_only_stripped\.tar\.gz$"
         : $@"^cpython-3\.{PythonMinor}\.\d+\+\d+-aarch64-apple-darwin-install_only_stripped\.tar\.gz$";
 
     /// <summary>"3.13.9 · torch 2.15.0 · spandrel 0.4.2": changes whenever any of the three has a new release.</summary>
@@ -103,22 +108,38 @@ public static class PythonInstaller
 
     /// <summary>
     /// The newest torch with a CUDA wheel for this Python on this platform, built for a CUDA version the driver
-    /// supports (cu128 or newer, which every RTX 50-series card needs). Null without an NVIDIA GPU (and on macOS).
+    /// supports (cu128 or newer, which every RTX 50-series card and the GB10 need). Null without an NVIDIA GPU (and on
+    /// macOS). On Windows on Arm it also returns the matching torchvision, both from NVIDIA's index.
     /// </summary>
-    public static async Task<(string Version, string Tag)?> FindCudaTorchAsync(CancellationToken ct)
+    public static async Task<CudaTorch?> FindCudaTorchAsync(CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return null;
         if (DriverCudaVersion() is not { } driver) return null;
-        var html = await GitHubClient.Http.GetStringAsync($"{TorchIndex}/torch/", ct);
-        string platform = OperatingSystem.IsWindows() ? "win_amd64" : "manylinux_2_28_x86_64";
-        var rx = new Regex($@"torch-(?<v>\d+\.\d+\.\d+)\+cu(?<cu>\d+)-cp3{PythonMinor}-cp3{PythonMinor}-{platform}\.whl");
-        var best = rx.Matches(html)
+        var index = WinArm ? NvidiaArmIndex : TorchIndex;
+        string platform = WinArm ? "win_arm64" : OperatingSystem.IsWindows() ? "win_amd64" : "manylinux_2_28_x86_64";
+        var torch = PickCudaWheel(await GitHubClient.Http.GetStringAsync($"{index}/torch/", ct),
+            $@"torch-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>\d+)-cp3{PythonMinor}-cp3{PythonMinor}-{platform}\.whl", driver);
+        if (torch is null) return null;
+        if (!WinArm) return new CudaTorch(torch.Value.Version, "cu" + torch.Value.Cu, null, $"{TorchIndex}/cu{torch.Value.Cu}");
+        // NVIDIA's index is an extra index next to PyPI (which has CPU-only ARM64 builds), so both are pinned to +cuNNN.
+        var vision = PickCudaWheel(await GitHubClient.Http.GetStringAsync($"{index}/torchvision/", ct),
+            $@"torchvision-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>{torch.Value.Cu})-py3-none-{platform}\.whl", driver);
+        return vision is null ? null : new CudaTorch(torch.Value.Version, "cu" + torch.Value.Cu, vision.Value.Version, index + "/");
+    }
+
+    /// <summary>A CUDA torch build: version, "cu134", the pinned torchvision (ARM64) and the index it comes from.</summary>
+    public sealed record CudaTorch(string Version, string Tag, string? VisionVersion, string Index);
+
+    /// <summary>Newest version, then newest CUDA tag, among the wheel links in a simple-index page.</summary>
+    public static (string Version, int Cu)? PickCudaWheel(string html, string pattern, int driverCuda)
+    {
+        var best = new Regex(pattern).Matches(html)
             .Select(m => (Version: m.Groups["v"].Value, Cu: int.Parse(m.Groups["cu"].Value)))
-            .Where(x => x.Cu <= driver && x.Cu >= 128)
+            .Where(x => x.Cu <= driverCuda && x.Cu >= 128)
             .Distinct()
             .OrderByDescending(x => Version.Parse(x.Version)).ThenByDescending(x => x.Cu)
             .FirstOrDefault();
-        return best.Version is null ? null : (best.Version, "cu" + best.Cu);
+        return best.Version is null ? null : best;
     }
 
     // ------------------------------------------------------------------ install
@@ -142,11 +163,28 @@ public static class PythonInstaller
             if (!File.Exists(python)) throw new InvalidOperationException($"{RelativeExe} was not found in " + release.AssetName);
 
             await PipAsync(python, ["install", "--upgrade", "pip"], "Updating pip", Report, ct);
-            if (await FindCudaTorchAsync(ct) is { } cuda)
+            var cuda = await FindCudaTorchAsync(ct);
+            if (cuda?.VisionVersion is { } vision)
+            {
+                // Windows on Arm: NVIDIA's CUDA torch + torchvision, their dependencies from PyPI.
+                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}+{cuda.Tag}", $"torchvision=={vision}+{cuda.Tag}",
+                        "--extra-index-url", cuda.Index],
+                    $"Installing PyTorch {cuda.Version} for CUDA ({cuda.Tag}, NVIDIA Windows on Arm build)", Report, ct);
+                await PipAsync(python, ["install", "--upgrade", "spandrel"], "Installing spandrel", Report, ct);
+            }
+            else if (cuda is not null)
             {
                 // torch and torchvision from the CUDA index (it also mirrors their dependencies), the rest from PyPI.
-                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}", "torchvision", "--index-url", $"{TorchIndex}/{cuda.Tag}"],
+                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}", "torchvision", "--index-url", cuda.Index],
                     $"Installing PyTorch {cuda.Version} for CUDA ({cuda.Tag})", Report, ct);
+                await PipAsync(python, ["install", "--upgrade", "spandrel"], "Installing spandrel", Report, ct);
+            }
+            else if (WinArm)
+            {
+                // Windows on Arm without an NVIDIA GPU: PyPI has no ARM64 torch, download.pytorch.org has CPU builds
+                // (its ARM64 torchvision is an "a0" pre-release, hence --pre).
+                await PipAsync(python, ["install", "--upgrade", "--pre", "torch", "torchvision", "--index-url", $"{TorchIndex}/cpu"],
+                    "Installing PyTorch (CPU build for Windows on Arm)", Report, ct);
                 await PipAsync(python, ["install", "--upgrade", "spandrel"], "Installing spandrel", Report, ct);
             }
             else

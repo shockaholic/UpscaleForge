@@ -73,6 +73,9 @@ public static class ToolCatalog
     public const string Supir = "supir";
 
     static bool Win => OperatingSystem.IsWindows();
+    /// <summary>Windows on Arm (RTX Spark, Snapdragon): native ARM64 FFmpeg and Python; the ncnn engines are x64 builds
+    /// that run under Windows' x64 emulation and reach the GPU through the driver's ARM64EC Vulkan loader.</summary>
+    static bool WinArm => Win && Hardware.SystemHardware.IsArm64;
 
     /// <summary>Executable file name on this platform (".exe" on Windows).</summary>
     public static string Exe(string name) => Win ? name + ".exe" : name;
@@ -88,12 +91,12 @@ public static class ToolCatalog
         Notes = "Decodes video, encodes ProRes / FFV1 / lossless HEVC, copies audio, subtitles and chapters. Includes ffprobe.",
     };
 
-    /// <summary>BtbN's static win64 GPL build of the newest FFmpeg release (rebuilt daily under the "latest" tag).</summary>
+    /// <summary>BtbN's static win64 / winarm64 GPL build of the newest FFmpeg release (rebuilt daily under the "latest" tag).</summary>
     static readonly ToolDefinition FFmpegWindows = new()
     {
-        Id = FFmpeg, Name = "FFmpeg (Windows x64, BtbN)", Category = ToolCategory.Support,
+        Id = FFmpeg, Name = WinArm ? "FFmpeg (Windows ARM64, BtbN)" : "FFmpeg (Windows x64, BtbN)", Category = ToolCategory.Support,
         Folder = "FFmpeg", Executable = "ffmpeg.exe", Repo = "BtbN/FFmpeg-Builds",
-        Assets = [@"^ffmpeg-n(?<ver>\d+\.\d+(\.\d+)?)-latest-win64-gpl-\d+\.\d+\.zip$"], ReleaseScanDepth = 3,
+        Assets = [$@"^ffmpeg-n(?<ver>\d+\.\d+(\.\d+)?)-latest-{(WinArm ? "winarm64" : "win64")}-gpl-\d+\.\d+\.zip$"], ReleaseScanDepth = 3,
         Homepage = "https://github.com/BtbN/FFmpeg-Builds",
         Notes = "Decodes video, encodes ProRes / FFV1 / lossless HEVC, copies audio, subtitles and chapters. Includes ffprobe.",
     };
@@ -107,7 +110,7 @@ public static class ToolCatalog
             Folder = "realesrgan-ncnn-vulkan", Executable = Exe("realesrgan-ncnn-vulkan"), Repo = "xinntao/Real-ESRGAN",
             Assets = [Ncnn("realesrgan")], ReleaseScanDepth = 10,
             Homepage = "https://github.com/xinntao/Real-ESRGAN",
-            Notes = (Win ? "Windows build (Vulkan: NVIDIA, AMD or Intel GPUs). " : "Universal macOS build (Vulkan through MoltenVK). ") + "Models: realesr-animevideov3 x2/x3/x4, x4plus, x4plus-anime.",
+            Notes = (WinArm ? "Windows x64 build, run by Windows on Arm's x64 emulation (the GPU work is native). " : Win ? "Windows build (Vulkan: NVIDIA, AMD or Intel GPUs). " : "Universal macOS build (Vulkan through MoltenVK). ") + "Models: realesr-animevideov3 x2/x3/x4, x4plus, x4plus-anime.",
         },
         new()
         {
@@ -171,7 +174,7 @@ public static class ToolCatalog
             Id = Python, Name = "Python + PyTorch + spandrel", Category = ToolCategory.Python,
             Folder = "Python", Executable = Win ? "python.exe" : "python3", Source = ToolSourceKind.PythonTorch,
             Homepage = "https://github.com/chaiNNer-org/spandrel",
-            Notes = "Private Python 3.13 (python-build-standalone) with PyTorch " + (Win ? "(CUDA build for NVIDIA GPUs, CPU otherwise)" : "on the Apple GPU (MPS)") + " and spandrel, which loads OpenModelDB models. " + (Win ? "About 3-5 GB." : "About 1 GB."),
+            Notes = "Private Python 3.13 (python-build-standalone) with PyTorch " + (WinArm ? "(NVIDIA's CUDA build for Windows on Arm, CPU otherwise)" : Win ? "(CUDA build for NVIDIA GPUs, CPU otherwise)" : "on the Apple GPU (MPS)") + " and spandrel, which loads OpenModelDB models. " + (Win ? "About 3-5 GB." : "About 1 GB."),
         },
         new()
         {

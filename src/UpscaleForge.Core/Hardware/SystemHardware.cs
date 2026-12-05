@@ -66,19 +66,36 @@ public static class SystemHardware
             if (p is null) return null;
             var output = p.StandardOutput.ReadToEnd();
             if (!p.WaitForExit(10_000) || p.ExitCode != 0) return null;
-            // The largest GPU when there are several (it is what PyTorch's cuda:0 usually is, and what users expect).
-            var best = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(l => l.Split(','))
-                .Where(f => f.Length >= 2 && long.TryParse(f[1].Trim(), out _))
-                .Select(f => (Name: f[0].Trim(), Bytes: long.Parse(f[1].Trim()) * 1024 * 1024))
-                .OrderByDescending(g => g.Bytes)
-                .FirstOrDefault();
-            return best.Name is null ? null : best;
+            return ParseNvidiaSmi(output);
         }
         catch { return null; }
     }
 
+    /// <summary>
+    /// "name, MiB" lines from nvidia-smi: the largest GPU when there are several (what PyTorch's cuda:0 usually is).
+    /// A GPU that shares system memory (GB10 / RTX Spark, DGX Spark) reports "[N/A]": it is kept with 0 bytes.
+    /// </summary>
+    public static (string Name, long Bytes)? ParseNvidiaSmi(string output)
+    {
+        var best = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(l => l.Split(','))
+            .Where(f => f.Length >= 2 && f[0].Trim().Length > 0)
+            .Select(f => (Name: f[0].Trim(), Bytes: long.TryParse(f[1].Trim(), out var mib) ? mib * 1024 * 1024 : 0))
+            .OrderByDescending(g => g.Bytes)
+            .FirstOrDefault();
+        return best.Name is null ? null : best;
+    }
+
     static readonly (string Name, long Bytes)? Nvidia = QueryNvidia();
+
+    /// <summary>True on an ARM64 CPU (Apple Silicon, or Windows on Arm such as an RTX Spark / Snapdragon PC).</summary>
+    public static bool IsArm64 => RuntimeInformation.OSArchitecture == Architecture.Arm64;
+
+    /// <summary>
+    /// An NVIDIA GPU that shares the system's memory (RTX Spark / GB10 on Windows on Arm): like a Mac, the AI models can
+    /// use most of system RAM, so the budget is system memory rather than VRAM / 0.7.
+    /// </summary>
+    public static bool UnifiedNvidia => Nvidia is { } n && (n.Bytes == 0 || (IsArm64 && n.Bytes >= MemoryBytes * 0.8));
 
     // ------------------------------------------------------------------ common
 
@@ -97,8 +114,8 @@ public static class SystemHardware
 
     public static string? GpuName => IsMac ? "Apple GPU" : Nvidia?.Name;
 
-    /// <summary>Dedicated GPU memory in GB (NVIDIA), 0 elsewhere.</summary>
-    public static int VramGB => Nvidia is { } n ? (int)Math.Round(n.Bytes / (1024.0 * 1024 * 1024)) : 0;
+    /// <summary>Dedicated GPU memory in GB (NVIDIA), 0 elsewhere (also on a unified-memory NVIDIA GPU).</summary>
+    public static int VramGB => Nvidia is { } n && !UnifiedNvidia ? (int)Math.Round(n.Bytes / (1024.0 * 1024 * 1024)) : 0;
 
     /// <summary>The PyTorch device the workers use: mps, cuda or cpu.</summary>
     public static string TorchDevice => IsMac ? "mps" : HasCuda ? "cuda" : "cpu";
@@ -121,17 +138,19 @@ public static class SystemHardware
     /// The memory budget every preset, tile size and diffusion threshold is measured in, as "unified-memory GB".
     /// The thresholds were set on Macs, where about 70% of unified memory is available to the GPU. A dedicated NVIDIA
     /// card can use nearly all of its memory, so its VRAM counts as VRAM / 0.7 (a 32 GB card ~ a 46 GB Mac, 24 GB ~ 34).
+    /// An NVIDIA GPU that shares system memory (RTX Spark) counts like a Mac: its system memory.
     /// Without a CUDA GPU on Windows the models run on the CPU from system RAM.
     /// UPSCALEFORGE_MEMORY_GB overrides it, to test what smaller or bigger machines are offered.
     /// </summary>
     public static int MemoryGB { get; } =
         int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_MEMORY_GB"), out var gb) && gb > 0 ? gb
-        : IsMac ? SystemMemoryGB
+        : IsMac || UnifiedNvidia ? SystemMemoryGB
         : HasCuda ? (int)Math.Round(VramGB / 0.7)
         : SystemMemoryGB;
 
     public static string Summary =>
         IsMac ? $"{Chip}, {MemoryGB} GB unified memory"
+        : UnifiedNvidia ? $"{Chip}, {GpuName}, {SystemMemoryGB} GB unified memory (Windows on Arm, PyTorch on CUDA)"
         : HasCuda ? $"{Chip}, {SystemMemoryGB} GB RAM, {GpuName} {VramGB} GB (memory budget {MemoryGB} GB)"
         : $"{Chip}, {SystemMemoryGB} GB RAM, no NVIDIA GPU (PyTorch runs on the CPU)";
 

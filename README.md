@@ -1,10 +1,12 @@
 # UpscaleForge
 
-AI image and video upscaler for Apple Silicon Macs (M-series) and Windows x64 PCs, modeled on
+AI image and video upscaler for Apple Silicon Macs (M-series), Windows x64 PCs and Windows on Arm (NVIDIA RTX Spark),
+modeled on
 [Waifu2x-Extension-GUI](https://github.com/AaronFeng753/Waifu2x-Extension-GUI). C# / .NET 10 + Avalonia,
 same structure and CI as [Vidz](https://github.com/shockaholic/Vidz). On a Mac the AI models run on the Apple GPU
 (Metal / MPS); on Windows the PyTorch and diffusion engines run on NVIDIA GPUs through CUDA, and the ncnn engines
-on any Vulkan GPU (NVIDIA, AMD, Intel).
+on any Vulkan GPU (NVIDIA, AMD, Intel). The Windows on Arm build is native ARM64 and uses NVIDIA's CUDA PyTorch for
+the GB10, so an RTX Spark with 128 GB of unified memory runs the largest models, like a 128 GB Mac.
 
 > Status: **step 3 of 4**. Image and video upscaling with Real-ESRGAN, Real-CUGAN, waifu2x, RealSR, SRMD and any
 > OpenModelDB model through PyTorch on the Apple GPU; RIFE / CAIN / DAIN frame interpolation; presets, a batch
@@ -13,7 +15,8 @@ on any Vulkan GPU (NVIDIA, AMD, Intel).
 
 ## Download
 
-Releases carry `UpscaleForge-x.y.z-macos-arm64.zip` and `UpscaleForge-x.y.z-windows-x64.zip`.
+Releases carry `UpscaleForge-x.y.z-macos-arm64.zip`, `UpscaleForge-x.y.z-windows-x64.zip` and
+`UpscaleForge-x.y.z-windows-arm64.zip` (Windows on Arm: RTX Spark, Snapdragon).
 
 - **macOS**: the app is ad-hoc signed (no Apple Developer ID): on first launch open **System Settings → Privacy &
   Security** and click **Open Anyway**. Data folder: `~/Library/Application Support/UpscaleForge`.
@@ -21,6 +24,12 @@ Releases carry `UpscaleForge-x.y.z-macos-arm64.zip` and `UpscaleForge-x.y.z-wind
   self-contained: no .NET install). SmartScreen may warn because the exe is not code-signed: *More info → Run
   anyway*. Tools, Models, Settings, Logs and Temp are created next to the exe, like Vidz (if that folder is not
   writable, e.g. Program Files, `%LOCALAPPDATA%\UpscaleForge` is used).
+- **Windows on Arm**: the same, from the `windows-arm64` zip. The app, FFmpeg (BtbN's winarm64 build), Python and
+  PyTorch are native ARM64. With an NVIDIA GPU (RTX Spark / GB10) PyTorch is NVIDIA's CUDA build for Windows on Arm
+  from pypi.nvidia.com, which bundles the CUDA runtime and cuDNN (only the NVIDIA driver is needed); without one it
+  is the CPU build from download.pytorch.org (PyPI has no ARM64 Windows torch). The ncnn engines (Real-ESRGAN,
+  Real-CUGAN, waifu2x, RealSR, SRMD, RIFE, CAIN, DAIN) exist only as x64 builds: Windows runs them through its x64
+  emulation, and their GPU work reaches the GPU through the NVIDIA driver's ARM64EC Vulkan loader.
 
 On first start the **Tools** tab opens. Click **Install / update all**: it downloads FFmpeg (Mac: Apple Silicon
 build from ffmpeg.martin-riedl.de; Windows: BtbN's static win64 GPL build of the newest release), the engines from
@@ -34,7 +43,9 @@ reads the newest release. Nothing is installed into the system Python or Homebre
 **Memory budget.** Presets, tile sizes and which diffusion models are offered depend on memory. On a Mac that is
 the unified memory. On Windows it is the NVIDIA card's VRAM, counted as VRAM / 0.7 because a dedicated card can use
 nearly all of it while a Mac's GPU gets about 70% of unified memory (an RTX 5090's 32 GB ≈ a 46 GB Mac, 24 GB ≈ 34).
-The Tools tab shows the machine and its budget. Two models are also offered by VRAM, from measurements on an RTX 5090:
+An NVIDIA GPU that shares system memory (RTX Spark / GB10, whose `nvidia-smi` reports no memory size of its own)
+counts like a Mac: the budget is system memory, so a 128 GB RTX Spark gets every preset and diffusion model a 128 GB
+Mac does. The Tools tab shows the machine and its budget. Two models are also offered by VRAM, from measurements on an RTX 5090:
 SeedVR2 7B from 32 GB (18 GiB in use at 1080p with the batch of 5 the app picks; about 0.5 fps) and the DRCT-L
 photo preset from 24 GB (720p → 4K: 19 GB with 768 px tiles; the preset uses 512 px). On that card SeedVR2 3B runs at
 about 0.7 fps at 1080p.
@@ -219,6 +230,7 @@ sh build/macos/make-app.sh 0.7.1 out      # macOS: UpscaleForge.app + zip
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.7.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.7.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
@@ -258,10 +270,8 @@ GitHub's macOS runners have no usable GPU, so CI (`.github/workflows/macos.yml`)
 app bundle, smoke-launches it and attaches the zip to tagged releases. Run the GPU matrix on a real Mac.
 The Windows runners have neither a GPU nor a Vulkan driver, so `.github/workflows/windows.yml` runs the PyTorch
 engine on the CPU (`run-tests.sh torchcpu`), builds the portable zip, smoke-launches it and attaches it to tagged
-releases. Run the GPU matrix on a PC with a GPU.
-The Windows runners have neither a GPU nor a Vulkan driver, so `.github/workflows/windows.yml` runs the PyTorch
-engine on the CPU (`run-tests.sh torchcpu`), builds the portable zip, smoke-launches it and attaches it to tagged
-releases. Run the GPU matrix on a PC with a GPU.
+releases, once on an x64 runner and once on GitHub's Windows on Arm runner (so the ARM64 build is installed, tested
+and launched natively). Run the GPU matrix on a PC with a GPU.
 
 ## Roadmap
 

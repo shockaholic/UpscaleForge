@@ -177,6 +177,24 @@ static int SelfTest()
                                                    && !Presets.BuiltIn(34, 24).Any(p => p.Engine.Model == "7b")
                                                    && DiffusionCatalog.SeedVr2Batch(46, "7b", 1920, 1080) == 5);
     Check("hardware: VRAM counts as VRAM / 0.7", (int)Math.Round(32 / 0.7) == 46);
+    Check("hardware: nvidia-smi picks the largest GPU",
+        SystemHardware.ParseNvidiaSmi("NVIDIA GeForce RTX 4060, 8188\nNVIDIA GeForce RTX 5090, 32607\n") is { Name: "NVIDIA GeForce RTX 5090", Bytes: 32607L * 1024 * 1024 });
+    // GB10 (RTX Spark / DGX Spark) shares system memory: nvidia-smi has no memory.total for it.
+    Check("hardware: unified-memory GPU kept with 0 bytes",
+        SystemHardware.ParseNvidiaSmi("NVIDIA GB10, [N/A]\n") is { Name: "NVIDIA GB10", Bytes: 0 });
+    Check("hardware: no GPU lines", SystemHardware.ParseNvidiaSmi("") is null);
+    const string armIndex = """
+        <a href="torch-2.14.0%2Bcu134-cp313-cp313-win_arm64.whl#sha256=1">x</a>
+        <a href="torch-2.15.0%2Bcu134-cp313-cp313-win_arm64.whl#sha256=2">x</a>
+        <a href="torch-2.15.0+cu135-cp313-cp313-win_arm64.whl#sha256=3">x</a>
+        <a href="torch-2.16.0+cu135-cp314-cp314-win_arm64.whl#sha256=4">x</a>
+        <a href="torch-2.16.0+cu135-cp313-cp313-win_amd64.whl#sha256=5">x</a>
+        """;
+    const string armTorch = @"torch-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>\d+)-cp313-cp313-win_arm64\.whl";
+    Check("torch: NVIDIA ARM64 index, newest CUDA the driver supports",
+        PythonInstaller.PickCudaWheel(armIndex, armTorch, 135) == ("2.15.0", 135)
+        && PythonInstaller.PickCudaWheel(armIndex, armTorch, 134) == ("2.15.0", 134)
+        && PythonInstaller.PickCudaWheel(armIndex, armTorch, 126) is null);
     // DRCT-L on an RTX 5090: 720p -> 4K peaks at 29 GB whole-frame, 19 GB with 768 px tiles; presets use 512 px below 48 GB.
     Check("presets: DRCT-L on NVIDIA from 24 GB VRAM", Presets.BuiltIn(34, 24).Any(p => p.Name.Contains("DRCT"))
                                                      && !Presets.BuiltIn(23, 16).Any(p => p.Name.Contains("DRCT")));

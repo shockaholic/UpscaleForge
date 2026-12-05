@@ -11,8 +11,9 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <Version>0.7.1</Version>
 
-    <!-- Apple Silicon (build/macos/make-app.sh -> UpscaleForge.app) and Windows x64 (build/windows/make-zip.ps1 ->
-         portable folder). Each builds for the platform it runs on unless a RuntimeIdentifier is passed. -->
+    <!-- Apple Silicon (build/macos/make-app.sh -> UpscaleForge.app), Windows x64 and Windows on Arm (build/windows/make-zip.ps1
+         -> portable folder). Each builds for the platform it runs on unless a RuntimeIdentifier is passed. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')) And '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">win-arm64</RuntimeIdentifier>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">win-x64</RuntimeIdentifier>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">osx-arm64</RuntimeIdentifier>
     <ApplicationIcon Condition="$(RuntimeIdentifier.StartsWith('win'))">Assets\icon.ico</ApplicationIcon>
