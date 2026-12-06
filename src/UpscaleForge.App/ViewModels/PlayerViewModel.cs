@@ -213,12 +213,29 @@ public partial class PlayerViewModel : ObservableObject
         CurrentFrame = 0;
         _fromPlayback = false;
         OnPropertyChanged(nameof(PendingLength));
-        Details = IsVideo
-            ? $"{m.Summary} · {m.VideoCodec} {m.PixFmt} · {m.ScanLabel}" + (Math.Abs(m.PixelAspect - 1) > 0.01 ? $" · pixel aspect {m.SampleAspect}" : "")
+        var details = IsVideo
+            ? $"{m.Summary} · {m.VideoCodec} {m.PixFmt}" + (Math.Abs(m.PixelAspect - 1) > 0.01 ? $" · pixel aspect {m.SampleAspect}" : "")
             : $"{m.Width}x{m.Height} · {m.VideoCodec} {m.PixFmt}";
+        Details = IsVideo ? $"{details} · {m.ScanLabel} (checking…)" : details;
         LoadCompareOptions();
         Refresh();
-        if (IsVideo) await LoadThumbnailsAsync(m, ct);
+        if (IsVideo)
+        {
+            _ = ScanAsync(m, details, ct);
+            await LoadThumbnailsAsync(m, ct);
+        }
+    }
+
+    /// <summary>Replaces the container's scan flag with what the frames show (cached per file), and what to do about it.</summary>
+    async Task ScanAsync(MediaInfo m, string details, CancellationToken ct)
+    {
+        try
+        {
+            var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(m, ct), ct);
+            if (!ct.IsCancellationRequested) Details = $"{details} · {scan.Label}: {scan.Advice}";
+        }
+        catch (OperationCanceledException) { }
+        catch { if (!ct.IsCancellationRequested) Details = $"{details} · {m.ScanLabel}"; }
     }
 
     async Task LoadThumbnailsAsync(MediaInfo m, CancellationToken ct)

@@ -13,10 +13,12 @@ using UpscaleForge.Core.Tools;
 //        (PyTorch: model = a file in the Models folder; the scale comes from the model)
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
+//        fields=Auto|Off|Deinterlace|DeinterlaceDouble|InverseTelecine (deinterlace / IVTC first; Auto detects)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
 //   --grab <video> <frame...>          checks the player's frame seeks: each grabbed frame must equal that frame decoded in order
 //   --probe <file>                     prints what the app sees in a file
+//   --scan <file...>                   detects progressive / interlaced / telecined video (SCAN <type> <order> <Auto's mode>)
 //   --getmodel <openmodeldb id...>     downloads models from OpenModelDB into the Models folder (PASS/FAIL each)
 //   --getdiffusion seedvr2/3b ...      downloads diffusion weights (seedvr2/3b, flashvsr/turbo, supir/v0Q...)
 //   --omdb                             catalog summary: how many models the app can download and run
@@ -63,7 +65,18 @@ if (args.Length > 1 && args[0] == "--probe")
                       $"chapters {m.ChapterCount}; attachments {m.AttachmentCount}; color {m.ColorSpace}/{m.ColorPrimaries}/{m.ColorTransfer}");
     return 0;
 }
-Console.WriteLine("usage: --selftest | --install | --upscale <file> key=value... | --probe <file>");
+if (args.Length > 1 && args[0] == "--scan")
+{
+    // One line per file: "SCAN <type> <tff|bff> <mode Auto picks> | <label> | <evidence>"
+    foreach (var f in args[1..])
+    {
+        var m = await MediaProbe.ProbeAsync(f);
+        var r = await ScanAnalysis.AnalyzeAsync(m);
+        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}");
+    }
+    return 0;
+}
+Console.WriteLine("usage: --selftest | --install | --upscale <file> key=value... | --probe <file> | --scan <file...>");
 return 2;
 
 static int SelfTest()
@@ -230,6 +243,69 @@ static int SelfTest()
     Check("player: indexed containers seek directly, MPEG trims on its own timestamps",
         s0.Count == 0 && t0 is null && s1.SequenceEqual(["-ss", "9.999573"]) && t1 is null
         && s2.SequenceEqual(["-copyts", "-ss", "18.011658"]) && t2 == "trim=start=20.544658,setpts=PTS-STARTPTS");
+    var (s3, t3) = FrameReader.Seek(mp4, 240, inputSeek: false);
+    Check("fields: after a field filter even indexed containers trim on timestamps",
+        s3.SequenceEqual(["-copyts", "-ss", "7.999573"]) && t3 == "trim=start=9.999573,setpts=PTS-STARTPTS");
+
+    // fields: idet per-frame output -> scan type
+    static List<FieldSample> Frames(string pattern, int n) =>
+        Enumerable.Range(0, n).Select(i => pattern[i % pattern.Length]).Select(c => c switch
+        {
+            'T' => new FieldSample('n', 't'), 'B' => new FieldSample('n', 'b'), 'P' => new FieldSample('n', 'p'),
+            'r' => new FieldSample('t', 't'), 's' => new FieldSample('b', 't'), 'R' => new FieldSample('t', 'p'),
+            _ => new FieldSample('n', 'u'),
+        }).ToList();
+    var idet = """
+        frame:0    pts:0       pts_time:0
+        lavfi.idet.repeated.current_frame=neither
+        lavfi.idet.single.current_frame=tff
+        lavfi.idet.multiple.current_frame=tff
+        frame:1    pts:3003    pts_time:0.0333667
+        lavfi.idet.repeated.current_frame=top
+        lavfi.idet.single.current_frame=progressive
+        """;
+    Check("fields: idet lines parsed", ScanAnalysis.ParseIdet(idet) is [{ Repeat: 'n', Single: 't' }, { Repeat: 't', Single: 'p' }]);
+    ScanType Scan(string flag, params string[] sections) => ScanAnalysis.Classify(sections.Select(p => (IReadOnlyList<FieldSample>)Frames(p, 400)).ToList(), flag).Type;
+    Check("fields: interlaced, telecined, progressive and mixed sections are told apart",
+        Scan("tt", "T") == ScanType.Interlaced
+        && Scan("", "TTrTs") == ScanType.Telecined            // a repeated field on 2 of every 5 frames
+        && Scan("progressive", "TBTBP") == ScanType.Progressive // fine detail fooling idet: both field orders
+        && Scan("progressive", "P") == ScanType.Progressive
+        && Scan("", "TTrTs", "T", "P") == ScanType.Mixed
+        && Scan("tt", "RRRRR") == ScanType.Interlaced           // no motion: the flag decides
+        && Scan("progressive", "RRRRR") == ScanType.Progressive
+        && Scan("", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTP") == ScanType.Interlaced);
+    Check("fields: field order from the frames, else the flag",
+        ScanAnalysis.Classify([Frames("B", 400)], "tt").TopFieldFirst == false
+        && ScanAnalysis.Classify([Frames("P", 400)], "bb").TopFieldFirst == false
+        && ScanAnalysis.Classify([Frames("P", 400)], "").TopFieldFirst);
+    var ntsc = new MediaInfo { Path = "a.mpg", Width = 720, Height = 480, FrameRate = "30000/1001", Fps = 30000 / 1001.0, Duration = 10, FrameCountEstimate = 300, FieldOrder = "tt", VideoCodec = "mpeg2video" };
+    var pal = new MediaInfo { Path = "b.mpg", Width = 720, Height = 576, FrameRate = "25/1", Fps = 25, Duration = 10, FrameCountEstimate = 250, FieldOrder = "bb" };
+    var dbl = FieldProcessing.Plan(FieldMode.DeinterlaceDouble, ntsc, null);
+    var ivtc = FieldProcessing.Plan(FieldMode.InverseTelecine, ntsc, null);
+    var palDbl = FieldProcessing.Plan(FieldMode.Auto, pal, new ScanReport(ScanType.Interlaced, false, ""));
+    Check("fields: filters and the rate after them",
+        dbl.Filter == "bwdif=mode=send_field:parity=tff:deint=all"
+        && FieldProcessing.Apply(ntsc, dbl) is { FrameRate: "60000/1001", FrameCountEstimate: 599, FieldOrder: "progressive" }
+        && ivtc.Filter == "fieldmatch=order=tff:combmatch=full,bwdif=mode=send_frame:parity=tff:deint=interlaced,decimate"
+        && FieldProcessing.Apply(ntsc, ivtc) is { FrameRate: "24000/1001", FrameCountEstimate: 240 }
+        && palDbl is { Mode: FieldMode.DeinterlaceDouble, Filter: "bwdif=mode=send_field:parity=bff:deint=all" }
+        && FieldProcessing.Apply(pal, palDbl).FrameRate == "50/1"
+        && FieldProcessing.Plan(FieldMode.Deinterlace, pal, null).Filter == "bwdif=mode=send_frame:parity=bff:deint=all"
+        && FieldProcessing.Plan(FieldMode.Auto, ntsc, null).Filter is null
+        && FieldProcessing.Plan(FieldMode.Off, ntsc, new ScanReport(ScanType.Interlaced, true, "")).Filter is null
+        && FieldProcessing.Apply(ntsc, FieldPlan.None) == ntsc);
+    bool palIvtcRefused;
+    try { FieldProcessing.Plan(FieldMode.InverseTelecine, pal, null); palIvtcRefused = false; } catch (InvalidOperationException) { palIvtcRefused = true; }
+    Check("fields: Auto per scan type; no inverse telecine outside 29.97 / 30 fps", palIvtcRefused
+        && FieldProcessing.Recommend(new(ScanType.Telecined, true, ""), ntsc) == FieldMode.InverseTelecine
+        && FieldProcessing.Recommend(new(ScanType.Mixed, true, ""), ntsc) == FieldMode.InverseTelecine
+        && FieldProcessing.Recommend(new(ScanType.Telecined, true, ""), pal) == FieldMode.DeinterlaceDouble
+        && FieldProcessing.Recommend(new(ScanType.SoftTelecine, true, ""), ntsc) == FieldMode.Off
+        && FieldProcessing.Recommend(new(ScanType.Progressive, true, ""), ntsc) == FieldMode.Off);
+    Check("fields: soft telecine from the rates", ScanAnalysis.IsSoftTelecine(new MediaInfo { VideoCodec = "mpeg2video", RFrameRate = "30000/1001", Fps = 24000 / 1001.0 })
+        && !ScanAnalysis.IsSoftTelecine(ntsc) && FieldProcessing.MultiplyRate("25", 2, 1) == "50");
+
     Check("player: frames shrink to fit, keeping even sizes", FrameReader.FitSize(mp4, 192, 108) == (192, 108)
         && FrameReader.FitSize(mpg, 0, 0) == (720, 480) && FrameReader.FitSize(mpg, 160, 90) == (136, 90));
     Check("preview: start moves back so the section ends inside the video",
@@ -374,6 +450,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         CustomWidth = int.Parse(Get("cw", "0")),
         CustomHeight = int.Parse(Get("ch", "0")),
         Fit = Enum.Parse<ResizeFit>(Get("fit", "Fit"), true),
+        Fields = Enum.Parse<FieldMode>(Get("fields", "Auto"), true),
     };
     InterpolationSettings? interp = null;
     if (Get("interp", "") is { Length: > 0 } ie)

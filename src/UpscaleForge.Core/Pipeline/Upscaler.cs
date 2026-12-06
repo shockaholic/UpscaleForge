@@ -19,6 +19,8 @@ public sealed class UpscaleContext
     public string OutputDirectory { get; init; } = "";
     public Action<string> Log { get; init; } = _ => { };
     public IProgress<JobProgress>? Progress { get; init; }
+    /// <summary>Field handling already decided (a preview uses the whole file's analysis); null = from Output.Fields.</summary>
+    public FieldPlan? Fields { get; init; }
 }
 
 /// <summary>Runs one queued file through the right pipeline and returns the output path.</summary>

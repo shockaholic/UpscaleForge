@@ -48,6 +48,10 @@ Q="-hide_banner -loglevel error -y"
 "$FF" $Q -f lavfi -i "testsrc2=size=720x480:rate=60000/1001:duration=3" -f lavfi -i "sine=frequency=330:duration=3" \
   -vf "interlace=scan=tff,setsar=8/9" -c:v mpeg2video -flags +ildct+ilme -b:v 6M -maxrate 8M -bufsize 1835k -g 15 \
   -c:a mp2 -b:a 192k dvd.mpg
+# 4 s hard-telecined film: 23.976p with 3:2 pulldown to 29.97i (top field first), as on NTSC DVDs of film and anime.
+"$FF" $Q -f lavfi -i "testsrc2=size=720x480:rate=24000/1001:duration=4" -f lavfi -i "sine=frequency=550:duration=4" \
+  -vf "telecine=first_field=top:pattern=23,setsar=8/9" -c:v mpeg2video -flags +ildct+ilme -b:v 8M -maxrate 9M -bufsize 1835k -g 15 \
+  -c:a mp2 -b:a 192k telecine.mpg
 # Images: PNG with alpha, JPEG, TIFF (converted to PNG before the engine).
 "$FF" $Q -f lavfi -i "testsrc2=size=200x150" -frames:v 1 -vf format=rgba,colorchannelmixer=aa=0.6 alpha.png
 "$FF" $Q -f lavfi -i "mandelbrot=size=240x160" -frames:v 1 -q:v 2 photo.jpg

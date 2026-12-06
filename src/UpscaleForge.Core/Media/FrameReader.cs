@@ -37,12 +37,15 @@ public static class FrameReader
     /// first in the -vf chain (or null). Indexed containers take FFmpeg's input seek as it is. Others (MPEG-PS/TS, AVI...)
     /// can land a frame late and their video may start after the container does, so they keep their own timestamps
     /// (-copyts), are sought 2 s early and trimmed at the frame's absolute time.
+    /// With <paramref name="inputSeek"/> false every container takes the trim route: needed when a filter changes the
+    /// frame rate first (double-rate deinterlacing, inverse telecine), so the trim lands on the filter's output frames.
     /// </summary>
-    public static (List<string> Input, string? Filter) Seek(MediaInfo m, long index)
+    public static (List<string> Input, string? Filter) Seek(MediaInfo m, long index, bool inputSeek = true)
     {
-        if (index <= 0 && m.ExactSeek) return ([], null);
+        bool exact = m.ExactSeek && inputSeek;
+        if (index <= 0 && exact) return ([], null);
         double target = Math.Max(0, (index - 0.25) / m.Fps);
-        if (m.ExactSeek) return (["-ss", Num(target)], null);
+        if (exact) return (["-ss", Num(target)], null);
         double coarse = Math.Max(0, target - 2);
         var input = new List<string> { "-copyts" };
         if (coarse > 0) input.AddRange(["-ss", Num(coarse)]);

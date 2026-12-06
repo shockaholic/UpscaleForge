@@ -14,6 +14,7 @@ namespace UpscaleForge.App.ViewModels;
 public sealed record NoiseOption(int Value, string Label) { public override string ToString() => Label; }
 public sealed record FitOption(ResizeFit Fit, string Label) { public override string ToString() => Label; }
 public sealed record CodecOption(VideoCodec Codec, string Label) { public override string ToString() => Label; }
+public sealed record FieldOption(FieldMode Mode, string Label) { public override string ToString() => Label; }
 public sealed record GpuOption(string Value, string Label) { public override string ToString() => Label; }
 
 /// <summary>
@@ -208,9 +209,21 @@ public partial class UpscaleViewModel : ObservableObject
         {
             var info = await Task.Run(() => MediaProbe.ProbeAsync(item.Path));
             item.Info = item.IsVideo ? info.Summary : $"{info.Width}x{info.Height}";
+            if (!item.IsVideo || info.Duration <= 0 || ToolManager.PathOf(ToolCatalog.FFmpeg) is null) return;
+            // One file at a time: a whole folder of videos should not start a dozen FFmpeg scans at once.
+            await ScanGate.WaitAsync();
+            try
+            {
+                var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(info));
+                item.Info = $"{info.Summary} · {scan.Label}";
+            }
+            catch { }
+            finally { ScanGate.Release(); }
         }
         catch { item.Info = "unreadable"; }
     }
+
+    static readonly SemaphoreSlim ScanGate = new(1);
 
     [RelayCommand]
     private async Task AddFiles()
@@ -446,12 +459,31 @@ public partial class UpscaleViewModel : ObservableObject
     void LoadResolution()
     {
         // Read everything first: each setter writes back into _output.
-        var (res, w, h, fit) = (_output.Resolution, _output.CustomWidth, _output.CustomHeight, _output.Fit);
+        var (res, w, h, fit, fields) = (_output.Resolution, _output.CustomWidth, _output.CustomHeight, _output.Fit, _output.Fields);
         SelectedResolution = OutputResolution.Get(res);
         CustomWidth = w;
         CustomHeight = h;
         SelectedFit = Fits.FirstOrDefault(f => f.Fit == fit) ?? Fits[0];
+        SelectedFields = FieldOptions.FirstOrDefault(f => f.Mode == fields) ?? FieldOptions[0];
     }
+
+    // ------------------------------------------------------------------ fields (deinterlace / inverse telecine)
+
+    public IReadOnlyList<FieldOption> FieldOptions { get; } = FieldProcessing.Options.Select(o => new FieldOption(o.Mode, o.Label)).ToList();
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(FieldsHint))] private FieldOption? _selectedFields;
+
+    partial void OnSelectedFieldsChanged(FieldOption? value) { if (value is not null) _output.Fields = value.Mode; }
+
+    public string FieldsHint => SelectedFields?.Mode switch
+    {
+        FieldMode.Auto => "Videos are checked first: interlaced ones are deinterlaced to double rate (50 / 59.94 fps), telecined ones get inverse telecine (23.976 fps), progressive ones are left alone.",
+        FieldMode.Off => "Frames are upscaled as decoded; interlaced video keeps its combing.",
+        FieldMode.Deinterlace => "bwdif, one frame per frame: the frame rate stays the same, half the motion samples are dropped.",
+        FieldMode.DeinterlaceDouble => "bwdif, one frame per field (50 / 59.94 fps): smooth motion like QTGMC, twice the frames to upscale.",
+        FieldMode.InverseTelecine => "fieldmatch + decimate (like TIVTC / VIVTC): 29.97 fps telecined film back to its 23.976 film frames.",
+        _ => "",
+    };
 
     partial void OnSelectedResolutionChanged(ResolutionOption value) { if (value is not null) _output.Resolution = value.Id; }
     partial void OnCustomWidthChanged(int value) => _output.CustomWidth = Math.Max(0, value);

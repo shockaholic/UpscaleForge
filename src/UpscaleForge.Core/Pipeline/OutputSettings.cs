@@ -20,6 +20,8 @@ public sealed class OutputSettings
     public int CustomWidth { get; set; } = 1920;
     public int CustomHeight { get; set; } = 1080;
     public ResizeFit Fit { get; set; } = ResizeFit.Fit;
+    /// <summary>Deinterlacing / inverse telecine before upscaling (videos only).</summary>
+    public FieldMode Fields { get; set; } = FieldMode.Auto;
 
     /// <summary>FFV1 and lossless HEVC are stored in MKV; MOV is only offered for ProRes.</summary>
     public VideoContainer EffectiveContainer => VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? Container : VideoContainer.Mkv;

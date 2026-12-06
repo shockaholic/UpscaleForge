@@ -208,6 +208,12 @@
                     </Grid>
                     <TextBlock Text="{Binding ResolutionHint}" Classes="dim" TextWrapping="Wrap"
                                IsVisible="{Binding HasOutputSize}" />
+                    <Grid ColumnDefinitions="110,*">
+                      <TextBlock Text="Fields" Classes="label" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding FieldOptions}" SelectedItem="{Binding SelectedFields}"
+                                ToolTip.Tip="Deinterlacing / inverse telecine before upscaling (videos only)" />
+                    </Grid>
+                    <TextBlock Text="{Binding FieldsHint}" Classes="dim" TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
                       <TextBlock Text="Denoise" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />
@@ -413,11 +419,11 @@
                   <ProgressBar Value="{Binding Progress}" Maximum="100" Height="6" IsVisible="{Binding Downloading}" />
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <Button Classes="accent" Content="Download" IsEnabled="{Binding CanDownload}"
-                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).DownloadCommand}" CommandParameter="{Binding}" />
+                            Command="{Binding $parent[TabItem].((vm:MainViewModel)DataContext).ModelsView.DownloadCommand}" CommandParameter="{Binding}" />
                     <Button Content="Use for upscaling" IsEnabled="{Binding Installed}"
-                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).UseSelectedCommand}" />
+                            Command="{Binding $parent[TabItem].((vm:MainViewModel)DataContext).ModelsView.UseSelectedCommand}" />
                     <Button Content="{Binding BrowserOnly, Converter={x:Static vm:Converters.WebButtonLabel}}"
-                            Command="{Binding $parent[TabItem].((vm:ModelsViewModel)DataContext).OpenWebPageCommand}" CommandParameter="{Binding}" />
+                            Command="{Binding $parent[TabItem].((vm:MainViewModel)DataContext).ModelsView.OpenWebPageCommand}" CommandParameter="{Binding}" />
                   </StackPanel>
                 </StackPanel>
                 <ScrollViewer>

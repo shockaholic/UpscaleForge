@@ -91,6 +91,9 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   for 4:3). When the source's shape differs from the box: *Fit inside*, *Crop to fill*, *Pad with black bars*
   (transparent for images with alpha) or *Stretch*. *Original* upscales and scales back down, for cleaner detail at
   the same size. The size is added to the file name (`name_realesrgan-av3-x3_1440x1080.mkv`) and saved in presets.
+- **Fields** (videos): *Auto* checks each video and deinterlaces interlaced ones (to 50 / 59.94 fps) or inverse
+  telecines telecined film (to 23.976 fps) before upscaling; or pick a mode yourself
+  (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Output**: output folder (default: next to the source), image format (PNG / WebP / JPEG), video codec and container.
@@ -223,7 +226,8 @@ FFmpeg decode ──raw RGB in memory──▶ uncompressed PNG frames (chunk N+
   most two chunks of frames are on disk (about 2 GB each by default; *Chunk frames* overrides it).
 - Each finished segment is recorded in `state.json` in the work folder, so a stopped, crashed or failed job
   resumes at the next chunk. The work folder is deleted after a successful mux.
-- Frame-exact: constant frame rate output at the source's rate; colour matrix taken from the source
+- Frame-exact: constant frame rate output at the source's rate (after deinterlacing / inverse telecine, see
+  below); colour matrix taken from the source
   (untagged SD = BT.601), output tagged BT.709 (BT.2020 sources stay BT.2020).
 
 | Codec | Pixel format | Container |
@@ -240,16 +244,48 @@ HDR sources are processed as SDR RGB (8-bit for the ncnn engines); the log warns
 Images through PyTorch are decoded, upscaled and encoded in memory too. Transparency is kept: the alpha channel is
 upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output.
 
+### Interlaced and telecined video
+
+Upscalers expect progressive frames: an interlaced frame's combing gets upscaled as detail. So each video is
+checked first, and the **Fields** setting decides what happens before upscaling:
+
+| Detected | What it means | Auto does |
+|---|---|---|
+| Progressive | whole frames | nothing |
+| Interlaced (top / bottom field first) | camcorder, broadcast and most DVD video: two fields per frame, 1/50 or 1/60 s apart | deinterlaces to double rate: 50 / 59.94 fps |
+| Telecined (3:2 pulldown) | 23.976 fps film or anime made into 29.97 fps by repeating fields | inverse telecine: back to the 23.976 film frames |
+| Mixed | telecined film with interlaced video parts | inverse telecine; leftover combed frames are deinterlaced |
+| Soft telecine | DVD film stored at 23.976 with repeat-field flags | nothing: FFmpeg decodes the film frames |
+
+Detection runs FFmpeg's `idet` filter on 400 frames at five points of the file (the whole file when it is under a
+minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Interlacing shows
+up as combing with one field order, so progressive video with fine detail that fools `idet` is not taken for
+interlaced, and video wrongly flagged progressive is still caught. The result shows in the queue and in the player
+(with what to do about it); the log gives the details.
+
+The modes, also available instead of Auto:
+
+- **Deinterlace (same frame rate)**: `bwdif`, a motion-adaptive, edge-directed deinterlacer, one frame per frame.
+- **Deinterlace (double rate)**: `bwdif`, one frame per field. Motion stays as smooth as the source, the way QTGMC
+  (whose default is double rate) does it, but there are twice as many frames to upscale.
+- **Inverse telecine (to 23.976)**: `fieldmatch` + `decimate`, FFmpeg's ports of VapourSynth's VFM / VDecimate (the
+  same method as TIVTC). Only for 29.97 / 30 fps video.
+- **Off**: frames are upscaled as decoded.
+
+QTGMC itself is an AviSynth / VapourSynth script and is not available; `bwdif` is FFmpeg's best built-in
+deinterlacer. The deinterlaced or film frames go through the rest of the pipeline at their new rate, so frame
+interpolation, chunking and resume work on them as on any progressive video (resumed jobs give the same frames).
+
 ## Building
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.8.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.9.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

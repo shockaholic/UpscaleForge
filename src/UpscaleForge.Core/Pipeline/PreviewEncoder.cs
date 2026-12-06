@@ -68,6 +68,8 @@ public static partial class PreviewEncoder
         var src = await MediaProbe.ProbeAsync(input, ct);
         if (src.Width <= 0) throw new InvalidOperationException("No video stream found.");
         startFrame = ClampStart(src, startFrame, seconds);
+        // Decided on the whole file: a short cut may not show the telecine pattern or the interlacing.
+        var fields = ctx.Fields ?? await FieldProcessing.ResolveAsync(ctx.Output.Fields, src, ctx.Log, ct);
         // A video shorter than the preview length is previewed whole.
         seconds = (int)Math.Max(1, Math.Min(seconds, Math.Floor(Math.Max(1, src.FrameCountEstimate) / src.Fps)));
         var dir = AppPaths.Ensure(Folder(ctx.TempRoot, input));
@@ -117,6 +119,7 @@ public static partial class PreviewEncoder
                 TempRoot = ctx.TempRoot,
                 OutputDirectory = dir,
                 Log = ctx.Log,
+                Fields = fields,
                 Progress = inner is null ? null : new SyncProgress<JobProgress>(p => inner.Report(new(0.03 + 0.97 * p.Fraction, p.Stage))),
             };
             var output = await Upscaler.RunAsync(clip, run, ct);

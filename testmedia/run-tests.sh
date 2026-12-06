@@ -174,6 +174,50 @@ G=""; IG=""; { [ "$MODE" = cpu ] || [ "$MODE" = torchcpu ]; } && { G="gpu=cpu"; 
 [ "$TORCH" = 1 ] && resume_test torch sd_clip_2x-DigitalFlim-SuperUltraCompact.mkv 0.4 640 1 engine=PyTorch model=$TM $G
 [ "$MODE" != torchcpu ] && resume_test rife sd_clip_rife-v4.6-2x.mkv 0.4 320 2 interp=Rife iskip=1 $IG
 
+# Fields: the scan type is detected from the frames; Auto deinterlaces interlaced video to double rate and inverse
+# telecines telecined film. A job stopped part-way must resume on exactly the same frames as one that ran through.
+psnr2() {
+  "$FF" -hide_banner -i "$1" -i "$2" -filter_complex "[0:v]select=eq(n\,$3),setpts=0[a];[1:v]select=eq(n\,$4),setpts=0[b];[a][b]psnr" \
+    -f null - 2>&1 | sed -n 's/.*average:\([0-9.a-z]*\).*/\1/p' | sed 's/inf/200/'
+}
+scan_check() {
+  line=$($X --scan "$1" | grep "^SCAN")
+  case "$line" in "SCAN $2 $3 $4 "*) echo "  check ok   scan $(basename "$1"): $2 $3 -> $4";;
+                  *) echo "  CHECK FAILED scan $(basename "$1"): '$line' (want $2 $3 $4)";; esac
+}
+# fields_test <label> <clip> <output file> <width> <frames> <engine args...>
+fields_test() {
+  flabel=$1; fclip=$2; fname=$3; fwidth=$4; fframes=$5; shift 5
+  OUTDIR="$O/fields-$flabel"; mkdir -p "$OUTDIR"
+  run "fields_$flabel" $C/$fclip "$@" codec=FFV1 chunk=30
+  expect "$fname" $fwidth $fframes 0 0
+  OUTDIR="$O/fields-$flabel-resume"; mkdir -p "$OUTDIR"
+  run "fields_${flabel}_stop" $C/$fclip "$@" codec=FFV1 chunk=30 stopat=0.4
+  run "fields_${flabel}_rest" $C/$fclip "$@" codec=FFV1 chunk=30
+  unset OUTDIR
+  a="$O/fields-$flabel/$fname"; b="$O/fields-$flabel-resume/$fname"
+  for k in 29 30 31 59 60 61; do
+    same=$(psnr2 "$a" "$b" $k $k); next=$(psnr2 "$a" "$b" $k $((k + 1)))
+    if awk -v s="$same" -v n="$next" 'BEGIN { exit !(s >= 60 && s > n + 20) }'; then
+      echo "  aligned ok   resumed frame $k: $same dB, next frame $next dB"
+    else
+      echo "  ALIGNMENT FAILED resumed frame $k: $same dB, next frame $next dB"
+    fi
+  done
+}
+echo "fields:"
+scan_check $C/dvd.mpg Interlaced tff DeinterlaceDouble
+scan_check $C/telecine.mpg Telecined tff InverseTelecine
+scan_check $C/sd_clip.mkv Progressive tff Off
+# On the GPU through an ncnn engine (chunk folders); on the CPU through the small PyTorch model (streamed), which is quicker there.
+FE=""
+if [ "$MODE" = gpu ]; then FE="engine=RealCugan scale=2"; FN="realcugan-se-x2-n-1"
+elif [ "$TORCH" = 1 ]; then FE="engine=PyTorch model=$TM $G"; FN="2x-DigitalFlim-SuperUltraCompact"; fi
+if [ -n "$FE" ]; then
+  fields_test deint dvd.mpg "dvd_$FN.mkv" 1440 180 $FE            # 3 s at 29.97i -> 59.94p
+  fields_test ivtc telecine.mpg "telecine_$FN.mkv" 1440 96 $FE    # 4 s at 29.97 telecined -> 23.976p
+fi
+
 # Output size: the engine scale is picked per file, FFmpeg resizes; fixed sizes get square pixels.
 # size <file> <width>x<height> <sar>
 size() {
@@ -199,7 +243,7 @@ $X --grab $C/dvd.mpg 0 1 14 15 44 45 88 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
 $X --grab $C/sd_clip.mkv 0 29 30 119 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'
 if [ "$MODE" != torchcpu ]; then
 printf "%-24s " preview_dvd
-pv=$($X --upscale $C/dvd.mpg engine=RealCugan scale=2 $G codec=FFV1 preview=1.4348 plen=1 2>&1 | sed -n 's/^DONE \(.*\) in [0-9.]*s$/\1/p')
+pv=$($X --upscale $C/dvd.mpg engine=RealCugan scale=2 $G codec=FFV1 fields=Off preview=1.4348 plen=1 2>&1 | sed -n 's/^DONE \(.*\) in [0-9.]*s$/\1/p')
 if [ -f "$pv" ]; then
   echo "DONE $pv"
   n=$("$FP" -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$pv")

@@ -23,6 +23,8 @@ public sealed class MediaInfo
     /// <summary>Frame rate as a rational string for FFmpeg ("24000/1001").</summary>
     public string FrameRate { get; set; } = "25/1";
     public double Fps { get; set; } = 25;
+    /// <summary>ffprobe's r_frame_rate (the field or base rate); differs from <see cref="FrameRate"/> for soft telecine.</summary>
+    public string RFrameRate { get; set; } = "";
     public double Duration { get; set; }
     public long FrameCountEstimate { get; set; }
     public string PixFmt { get; set; } = "";
@@ -58,6 +60,9 @@ public sealed class MediaInfo
     public int ChapterCount { get; set; }
 
     public bool IsHdr => ColorTransfer is "smpte2084" or "arib-std-b67";
+
+    /// <summary>A shallow copy (the track lists are shared), for describing the frames after deinterlacing / IVTC.</summary>
+    public MediaInfo Copy() => (MediaInfo)MemberwiseClone();
 
     public string Summary =>
         $"{Width}x{Height}" + (Duration > 0 ? $", {Fps:0.###} fps, {TimeSpan.FromSeconds(Duration):hh\\:mm\\:ss}" : "")
@@ -126,6 +131,7 @@ public static class MediaProbe
                         info.FieldOrder = Str(s, "field_order");
                         if (Dbl(s, "start_time") is { } vs) info.VideoStart = vs;
                         if (Str(s, "sample_aspect_ratio") is { Length: > 0 } sar && sar != "0:1") info.SampleAspect = sar;
+                        info.RFrameRate = Str(s, "r_frame_rate");
                         var rate = Str(s, "avg_frame_rate");
                         if (Rate(rate) is not > 0) rate = Str(s, "r_frame_rate");
                         if (Rate(rate) is > 0 and var fps) { info.FrameRate = rate; info.Fps = fps; }

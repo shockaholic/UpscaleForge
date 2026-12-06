@@ -38,8 +38,11 @@ public static class VideoUpscaler
     public static async Task<string> RunAsync(string input, string output, UpscaleContext ctx, CancellationToken ct)
     {
         var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
-        var src = await MediaProbe.ProbeAsync(input, ct);
-        if (src.Width <= 0 || src.Height <= 0) throw new InvalidOperationException("No video stream found.");
+        var probed = await MediaProbe.ProbeAsync(input, ct);
+        if (probed.Width <= 0 || probed.Height <= 0) throw new InvalidOperationException("No video stream found.");
+        var fields = ctx.Fields ?? await FieldProcessing.ResolveAsync(ctx.Output.Fields, probed, ctx.Log, ct);
+        // From here on the source is described as the engines see it: progressive, at the rate after deinterlacing / IVTC.
+        var src = FieldProcessing.Apply(probed, fields);
         var interp = ctx.Interpolation is { Enabled: true } i ? i : null;
         bool upscale = interp?.SkipUpscale != true;
         int scale = upscale ? ctx.Engine.Scale : 1;
@@ -55,7 +58,7 @@ public static class VideoUpscaler
                 ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
                 : "Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
 
-        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx)));
+        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx, fields)));
         var statePath = Path.Combine(work, "state.json");
         var state = Json.Load<VideoJobState>(statePath) ?? new VideoJobState
         {
@@ -93,8 +96,8 @@ public static class VideoUpscaler
             ctx.Progress?.Report(new(f, $"{stage} ({frames}/{total} frames{speed}{eta})"));
         }
 
-        if (torch && interp is null) await StreamAsync(ffmpeg, input, src, state, statePath, work, ctx, Report, ct);
-        else await ChunkedAsync(ffmpeg, input, src, state, statePath, work, chunksEstimate, ctx, Report, ct);
+        if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, ctx, Report, ct);
+        else await ChunkedAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, chunksEstimate, ctx, Report, ct);
 
         if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
         ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
@@ -106,7 +109,7 @@ public static class VideoUpscaler
     }
 
     /// <summary>ncnn engines: decode to PNG chunk folders, upscale each folder, encode each to a segment.</summary>
-    static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string statePath, string work,
+    static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, string? fields, VideoJobState state, string statePath, string work,
         int chunksEstimate, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         void Report(string stage) => report(stage, state.FramesDone);
@@ -122,7 +125,7 @@ public static class VideoUpscaler
             catch { linked.Cancel(); throw; }
         }
 
-        var decode = Guard(() => DecodeAsync(ffmpeg, input, src, state, work, toUpscale.Writer, ctx, token));
+        var decode = Guard(() => DecodeAsync(ffmpeg, input, src, fields, state, work, toUpscale.Writer, ctx, token));
         var upscale = Guard(async () =>
         {
             try
@@ -179,10 +182,11 @@ public static class VideoUpscaler
     }
 
     /// <summary>Same source + same settings = same work folder, which is what makes resume work.</summary>
-    static string JobKey(string input, UpscaleContext ctx)
+    static string JobKey(string input, UpscaleContext ctx, FieldPlan fields)
     {
         var fi = new FileInfo(input);
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
+        if (fields.Filter is not null) key += "|" + fields.Filter;
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         if (ctx.Output.Resolution != OutputResolution.Model)
             key += $"|{ctx.Output.Resolution}|{ctx.Output.CustomWidth}x{ctx.Output.CustomHeight}|{ctx.Output.Fit}";
@@ -201,12 +205,12 @@ public static class VideoUpscaler
     static string SegmentPath(string work, int index, OutputSettings o) =>
         Path.Combine(work, $"seg-{index:D5}" + (o.VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? ".mov" : ".mkv"));
 
-    static async Task DecodeAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string work,
+    static async Task DecodeAsync(string ffmpeg, string input, MediaInfo src, string? fields, VideoJobState state, string work,
         ChannelWriter<Chunk> writer, UpscaleContext ctx, CancellationToken ct)
     {
         try
         {
-            var spec = DecoderSpec(ffmpeg, input, src, (long)state.Completed * state.ChunkFrames, "rgb24");
+            var spec = DecoderSpec(ffmpeg, input, src, fields, (long)state.Completed * state.ChunkFrames, "rgb24");
             ctx.Log(spec.CommandLine);
 
             var errors = new StringBuilder();
@@ -264,20 +268,26 @@ public static class VideoUpscaler
         catch (Exception ex) { writer.TryComplete(ex); throw; }
     }
 
-    /// <summary>FFmpeg decoding the source to raw RGB on stdout, from <paramref name="startFrame"/> on, at a constant rate.</summary>
-    static ProcessSpec DecoderSpec(string ffmpeg, string input, MediaInfo src, long startFrame, string pixFmt)
+    /// <summary>
+    /// FFmpeg decoding the source to raw RGB on stdout, from <paramref name="startFrame"/> on, at a constant rate.
+    /// <paramref name="fields"/> (deinterlace / IVTC) runs first, on the decoder's YUV fields; <paramref name="src"/> is
+    /// the source after it, so frame numbers and the rate are the filter's output.
+    /// </summary>
+    static ProcessSpec DecoderSpec(string ffmpeg, string input, MediaInfo src, string? fields, long startFrame, string pixFmt)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
         string? trim = null;
         if (startFrame > 0)
         {
-            // Resume: start exactly at the first frame of the next chunk (see FrameReader.Seek).
-            (var seek, trim) = FrameReader.Seek(src, startFrame);
+            // Resume: start exactly at the first frame of the next chunk (see FrameReader.Seek). After a field filter
+            // the cut is made on its output frames (an input seek would land on a source frame, not on a field).
+            (var seek, trim) = FrameReader.Seek(src, startFrame, inputSeek: fields is null);
             args.AddRange(seek);
         }
         var matrix = VideoCodecs.SourceMatrix(src);
         args.AddRange(["-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", (trim is null ? "" : trim + ",") + $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format={pixFmt}",
+            "-vf", (fields is null ? "" : fields + ",") + (trim is null ? "" : trim + ",")
+                   + $"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int,format={pixFmt}",
             "-fps_mode", "cfr", "-r", src.FrameRate,
             "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1"]);
         return new ProcessSpec { FileName = ffmpeg, Args = args };
@@ -287,12 +297,12 @@ public static class VideoUpscaler
     /// PyTorch: one decoder feeds one long-running worker through a pipe; the worker's output frames go straight into
     /// FFmpeg encoders, a new one (and segment file) every ChunkFrames frames. No frame touches the disk.
     /// </summary>
-    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string statePath, string work,
+    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, VideoJobState state, string statePath, string work,
         UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         int scale = ctx.Engine.Scale;
         int outW = src.Width * scale, outH = src.Height * scale;
-        var decSpec = DecoderSpec(ffmpeg, input, src, (long)state.Completed * state.ChunkFrames, "rgb48le");
+        var decSpec = DecoderSpec(ffmpeg, input, src, fields, (long)state.Completed * state.ChunkFrames, "rgb48le");
         var wkSpec = TorchWorker.StreamSpec(ctx.Engine, src.Width, src.Height);
         ctx.Log(decSpec.CommandLine);
         ctx.Log(wkSpec.CommandLine);
