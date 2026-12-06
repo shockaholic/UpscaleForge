@@ -61,9 +61,9 @@ public static class PythonSourceInstaller
     public static async Task InstallPackagesAsync(string python, ToolDefinition def, Action<string, double> report, CancellationToken ct)
     {
         if (def.PipPackages.Length > 0)
-            await PythonInstaller.PipAsync(python, ["install", .. def.PipPackages], $"Installing packages for {def.Name}", report, ct);
+            await PythonInstaller.PipAsync(python, ["install", .. PythonInstaller.WheelsOnly, .. def.PipPackages],$"Installing packages for {def.Name}", report, ct);
         if (def.PipNoDeps.Length > 0)
-            await PythonInstaller.PipAsync(python, ["install", "--no-deps", .. def.PipNoDeps], $"Installing {string.Join(", ", def.PipNoDeps)}", report, ct);
+            await PythonInstaller.PipAsync(python, ["install", "--no-deps", .. PythonInstaller.WheelsOnly, .. def.PipNoDeps], $"Installing {string.Join(", ", def.PipNoDeps)}", report, ct);
         if (def.CheckImports.Length == 0) return;
         report("Checking the packages load", 0.95);
         var check = await ProcessRunner.CaptureAsync(new()

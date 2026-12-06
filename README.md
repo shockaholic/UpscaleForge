@@ -29,8 +29,8 @@ Releases carry `UpscaleForge-x.y.z-macos-arm64.zip`, `UpscaleForge-x.y.z-windows
   from pypi.nvidia.com, which bundles the CUDA runtime and cuDNN (only the NVIDIA driver is needed); without one it
   is the CPU build from download.pytorch.org (PyPI has no ARM64 Windows torch). The ncnn engines (Real-ESRGAN,
   Real-CUGAN, waifu2x, RealSR, SRMD, RIFE, CAIN, DAIN) exist only as x64 builds: Windows runs them through its x64
-  emulation, and their GPU work reaches the GPU through the NVIDIA driver's ARM64EC Vulkan loader. Python packages
-  are installed from wheels only, since a source build needs Visual Studio's ARM64 C++ tools (SUPIR therefore gets
+  emulation, and their GPU work reaches the GPU through the NVIDIA driver's ARM64EC Vulkan loader. The diffusion
+  engines' Python packages are installed from wheels only, since a source build needs Visual Studio's ARM64 C++ tools (SUPIR therefore gets
   open_clip_torch 3.x: 4.x needs tiktoken, which has no ARM64 Windows wheel).
 
 On first start the **Tools** tab opens. Click **Install / update all**: it downloads FFmpeg (Mac: Apple Silicon
@@ -244,12 +244,12 @@ upscaled with Lanczos and merged back. 16-bit PNG sources give 16-bit PNG output
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.8.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.8.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.8.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
