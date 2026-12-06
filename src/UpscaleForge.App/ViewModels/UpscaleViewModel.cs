@@ -102,7 +102,7 @@ public partial class UpscaleViewModel : ObservableObject
     {
         if (IsRunning) { _main.Status = "Wait for the queue to finish (or stop it) before making a preview."; return null; }
         RefreshEngineWarning();
-        if (EngineWarning.Length > 0) { _main.Status = EngineWarning; return null; }
+        if (EngineBlocked) { _main.Status = EngineWarning; return null; }
         if (ToolManager.PathOf(ToolCatalog.FFmpeg) is null) { _main.Status = "FFmpeg is not installed. Open the Tools tab."; return null; }
         IsRunning = true;
         _stopAfterCurrent = false;
@@ -294,6 +294,9 @@ public partial class UpscaleViewModel : ObservableObject
     public string TileHint => IsDiffusion ? "VAE tile; 0 = by memory (512 below 64 GB)" : "0 = automatic";
     [ObservableProperty] private string _engineWarning = "";
 
+    /// <summary>True when the warning stops a run (something is missing); false when it is only a note, such as weights downloading on first use.</summary>
+    public bool EngineBlocked { get; private set; }
+
     public string EngineDescription => SelectedEngine.Description;
 
     partial void OnSelectedEngineChanged(EngineInfo value)
@@ -399,9 +402,10 @@ public partial class UpscaleViewModel : ObservableObject
         if (interp.Enabled && ToolManager.PathOf(ii.ToolId) is null)
         {
             EngineWarning = $"{ii.Name} (frame interpolation) is not installed yet. Open the Tools tab and click Install.";
+            EngineBlocked = true;
             return;
         }
-        if (interp is { Enabled: true, SkipUpscale: true }) { EngineWarning = ""; return; }
+        if (interp is { Enabled: true, SkipUpscale: true }) { EngineWarning = ""; EngineBlocked = false; return; }
         var info = EngineCatalog.Get(_engine.Engine);
         if (info.IsDiffusion)
         {
@@ -409,9 +413,11 @@ public partial class UpscaleViewModel : ObservableObject
             EngineWarning = ToolManager.PathOf(ToolCatalog.Python) is null
                 ? $"{info.Name} runs in the app's Python: install \"Python + PyTorch + spandrel\" and {ToolCatalog.Get(info.ToolId).Name} in the Tools tab."
                 : ToolManager.PathOf(info.ToolId) is null ? $"{ToolCatalog.Get(info.ToolId).Name} is not installed yet. Open the Tools tab and click Install."
-                : dm is not null && !DiffusionCatalog.IsDownloaded(dm)
-                    ? $"The first file downloads the {dm.Label} weights ({DiffusionCatalog.MissingBytes(dm) / 1e9:0.0} GB) from Hugging Face."
                 : "";
+            EngineBlocked = EngineWarning.Length > 0;
+            // Missing weights are only a note: the run downloads them first (Upscaler.RunAsync).
+            if (!EngineBlocked && dm is not null && !DiffusionCatalog.IsDownloaded(dm))
+                EngineWarning = $"The first file downloads the {dm.Label} weights ({DiffusionCatalog.MissingBytes(dm) / 1e9:0.0} GB) from Hugging Face.";
             return;
         }
         EngineWarning = ToolManager.PathOf(info.ToolId) is null
@@ -420,6 +426,7 @@ public partial class UpscaleViewModel : ObservableObject
             : info.IsTorch && Models.Count == 0 ? "No PyTorch models yet. Click \"Get models…\" to download some from OpenModelDB."
             : info.IsTorch && string.IsNullOrEmpty(_engine.Model) ? "Pick a model."
             : EngineCatalog.MissingModelFile(_engine) is { } m ? "Model file missing: " + Path.GetFileName(m) : "";
+        EngineBlocked = EngineWarning.Length > 0;
     }
 
     static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
@@ -570,7 +577,7 @@ public partial class UpscaleViewModel : ObservableObject
     {
         if (!Items.Any(i => i.IsPending)) { _main.Status = "Nothing to do: add files first."; return; }
         RefreshEngineWarning();
-        if (EngineWarning.Length > 0) { _main.Status = EngineWarning; return; }
+        if (EngineBlocked) { _main.Status = EngineWarning; return; }
         if (ToolManager.PathOf(ToolCatalog.FFmpeg) is null) { _main.Status = "FFmpeg is not installed. Open the Tools tab."; return; }
 
         IsRunning = true;

@@ -190,7 +190,9 @@ pinned revisions the first time a model is used and are checked against their SH
 The upstream code targets CUDA, so `uf_diffusion_worker.py` patches it at run time for the Apple GPU:
 CUDA calls become MPS or no-ops, float64 maths moves to the CPU, xformers attention becomes SDPA, FlashVSR's block-sparse
 attention becomes a gather-based SDPA (same result as dense, a fraction of the memory) and SUPIR's text encoders
-are adapted to current open_clip / transformers. The commits are pinned because the patches are written against them.
+are adapted to current open_clip / transformers. On CUDA without FlashVSR's `block_sparse_attn` kernel (there is no
+build for Windows on Arm) the same gather-based attention replaces upstream's fallback, which refuses frames of
+about 720p and up. The commits are pinned because the patches are written against them.
 SUPIR's licence only allows non-commercial use; the Tools tab says so before it is installed.
 
 SeedVR2 picks its batch (4n+1 frames) from the unified memory and the output size, and VAE tiles of 512 px below
@@ -280,12 +282,12 @@ interpolation, chunking and resume work on them as on any progressive video (res
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.9.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.9.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

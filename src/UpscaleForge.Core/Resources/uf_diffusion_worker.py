@@ -120,14 +120,20 @@ def run_seedvr2(a, frames, out_w, out_h):
 # ---------------------------------------------------------------------------------------------- FlashVSR+
 
 def patch_flashvsr():
+    import models.attention as matt
+    import torch.nn.functional as F
+
     if DEV.type == "cuda":
-        return  # upstream runs as written on CUDA (PyTorch attention when its sparse kernels are not installed)
+        # Upstream runs as written on CUDA when its block-sparse kernel is installed. Without it (no wheel for
+        # Windows on Arm, nor in most installs) its SDPA fallback refuses frames of about 720p and up.
+        import importlib.util
+        if importlib.util.find_spec("block_sparse_attn") is None:
+            patch_flashvsr_attention(matt, F)
+        return
     for name in ("set_device", "reset_peak_memory_stats", "synchronize", "empty_cache"):
         setattr(torch.cuda, name, lambda *a, **k: None)
     import models.embeddings as emb
     import models.dit as mdit
-    import models.attention as matt
-    import torch.nn.functional as F
 
     original_sin = emb.sinusoidal_embedding_1d
 
@@ -141,6 +147,14 @@ def patch_flashvsr():
         sin = angles.sin().view(1, 1, angles.shape[0], -1)
         p, q = xf[..., 0], xf[..., 1]
         return torch.stack((p * cos - q * sin, q * cos + p * sin), dim=-1).flatten(-2).to(dtype=x.dtype)
+
+    mdit.sinusoidal_embedding_1d = sinusoidal
+    matt.apply_rope_3d = rope
+    patch_flashvsr_attention(matt, F)
+
+
+def patch_flashvsr_attention(matt, F):
+    """Replaces upstream's SDPA fallback for block masks on big frames (MPS, and CUDA without block_sparse_attn)."""
 
     def sparse_sdpa(q, k, v, block_mask, bts):
         """Block-sparse attention without a dense token mask: each group of query blocks attends only to the key
@@ -184,13 +198,11 @@ def patch_flashvsr():
     def run_attention(q, k, v, *, kernel="auto", token_mask=None, block_mask=None, block_token_size=None):
         # Upstream's SDPA fallback expands the block mask to one entry per token pair: fine up to ~720p, far too
         # big above. The gathered version is slower on small frames, so it only takes over for big ones.
-        if block_mask is not None and not q.is_cuda and q.shape[0] * q.shape[1] * q.shape[2] * k.shape[2] > 400_000_000:
+        if block_mask is not None and q.shape[0] * q.shape[1] * q.shape[2] * k.shape[2] > 400_000_000:
             return sparse_sdpa(q, k, v, block_mask, block_token_size)
         return original_attention(q, k, v, kernel=kernel, token_mask=token_mask, block_mask=block_mask,
                                   block_token_size=block_token_size)
 
-    mdit.sinusoidal_embedding_1d = sinusoidal
-    matt.apply_rope_3d = rope
     matt.run_attention = run_attention
 
 
