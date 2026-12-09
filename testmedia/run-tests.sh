@@ -237,6 +237,67 @@ run size_alpha_pad       $C/alpha.png engine=RealCugan $G res=custom cw=500 ch=5
 size 'alpha_realcugan-se-x3-n-1_500x500.png' 500x500 1:1
 fi
 
+# Film grain: "grain only" on a clip needs no engine, so this runs everywhere.
+# grain_rms <plain> <grained> <x of a 64 px wide strip>: the standard deviation of the difference in 8-bit levels (RMS from PSNR).
+grain_rms() {
+  "$FF" -hide_banner -i "$1" -i "$2" -filter_complex "[0:v]crop=64:ih:$3:0[a];[1:v]crop=64:ih:$3:0[b];[a][b]psnr" -f null - 2>&1 |
+    sed -n 's/.*average:\([0-9.a-z]*\).*/\1/p' | awk '{ if ($1 == "inf") print 0; else printf "%.2f", 255 / exp($1 / 20 * log(10)) }'
+}
+rms_check() {
+  got=$(grain_rms "$1" "$2" "$3")
+  if awk -v g="$got" -v w="$4" 'BEGIN { d = g - w; if (d < 0) d = -d; exit !(d <= 0.12 + w * 0.06) }'; then echo "  check ok   grain $5: $got levels"
+  else echo "  CHECK FAILED grain $5: $got levels (want $4)"; fi
+}
+echo "film grain:"
+# Four flat strips: black, shadow (16), midtone (90), highlight (200); 70 frames, so three segments of 30.
+"$FF" -hide_banner -loglevel error -y -f lavfi -i "color=black:s=256x192:r=24000/1001,format=gbrp,drawbox=64:0:64:192:0x101010:fill,drawbox=128:0:64:192:0x5a5a5a:fill,drawbox=192:0:64:192:0xc8c8c8:fill" \
+  -f lavfi -i sine -t 2.92 -frames:v 70 -c:v ffv1 -c:a flac "$O/strips.mkv"
+run grain_only           "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=30
+expect 'strips_grain-4-3-2.mkv' 256 70 0 0
+G1="$O/strips_grain-4-3-2.mkv"
+rms_check "$O/strips.mkv" "$G1" 0 0 "in black (stays clean)"
+rms_check "$O/strips.mkv" "$G1" 64 4 "in shadows"
+rms_check "$O/strips.mkv" "$G1" 128 3 "in midtones"
+rms_check "$O/strips.mkv" "$G1" 192 2 "in highlights"
+OUTDIR="$O/grain-resume"; mkdir -p "$OUTDIR"
+run grain_only_stop      "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=30 stopat=0.6
+run grain_only_rest      "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=30
+unset OUTDIR
+rms_check "$G1" "$O/grain-resume/strips_grain-4-3-2.mkv" 128 0 "after a resume = without one"
+run grain_only_whole     "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=60
+rms_check "$G1" "$O/strips_grain-4-3-2 (2).mkv" 128 0 "does not depend on segments"
+run grain_color_mov      $C/sd_clip.mkv grain=vintage gonly=1 container=Mov
+expect 'sd_clip_grain-vintage.mov' 320 120 1 2
+run grain_img_alpha      $C/alpha.png grain=16mm gonly=1
+a=$("$FF" -hide_banner -i $C/alpha.png -i "$O/alpha_grain-16mm.png" -filter_complex "[0:v]format=rgba,alphaextract[a];[1:v]format=rgba,alphaextract[b];[a][b]psnr" -f null - 2>&1 | sed -n 's/.*average:\([0-9.a-z]*\).*/\1/p')
+[ "$a" = inf ] && echo "  check ok   grain leaves transparency alone" || echo "  CHECK FAILED grain changed the alpha plane ($a dB)"
+# Colour tags: SDR output says BT.709; an HDR file that only gets grain stays HDR.
+tags() {
+  got=$("$FP" -v error -select_streams v:0 -show_entries stream=color_transfer,color_primaries -of csv=p=0 "$O/$1" | tr -d '')
+  [ "$got" = "$2" ] && echo "  check ok   tags $1: $got" || echo "  CHECK FAILED tags $1: '$got' (want $2)"
+}
+tags sd_clip_grain-vintage.mov bt709,bt709
+"$FF" -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x180:r=24:d=1 -vf scale=out_color_matrix=bt2020,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc -c:v ffv1 "$O/hdr.mkv"
+run grain_hdr            "$O/hdr.mkv" grain=35mm gonly=1
+tags hdr_grain-35mm.mkv smpte2084,bt2020
+run grain_img_jpg        $C/photo.jpg grain=35mm gonly=1 format=Jpg
+if [ -n "$FE" ]; then
+  run grain_upscaled     $C/short.mp4 $FE grain=35mm codec=FFV1 chunk=25
+  tags "short_${FN}_grain-35mm.mkv" bt709,bt709
+  expect "short_${FN}_grain-35mm.mkv" 512 60 0 0
+  # A second preview that differs only in the grain reuses the upscaled frames of the first.
+  for look in subtle 16mm; do
+    $X --upscale $C/short.mp4 $FE codec=FFV1 preview=0 plen=1 grain=$look > "$O/preview-$look.log" 2>&1
+    grep -E "^(DONE|FAILED)" "$O/preview-$look.log"
+  done
+  if grep -q "reusing the upscaled frames" "$O/preview-16mm.log" && grep -q "^DONE .*_grain-16mm.mkv" "$O/preview-16mm.log"
+  then echo "  check ok   second grain preview reuses the first one's frames"; else echo "  CHECK FAILED grain preview reuse"; fi
+fi
+if [ "$MODE" != torchcpu ]; then
+  run grain_rife         $C/short.mp4 interp=Rife iskip=1 $IG grain=35mm chunk=25
+  expect 'short_rife-v4.6-2x_grain-35mm.mkv' 256 120 0 0
+fi
+
 # Player: frame-exact seeks (MPEG-PS with open GOPs, MKV) and a preview encode that starts on the chosen frame.
 echo "player:"
 $X --grab $C/dvd.mpg 0 1 14 15 44 45 88 | grep -E "^(PASS|FAIL)" | sed 's/^/  /'

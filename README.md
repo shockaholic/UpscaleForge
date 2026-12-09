@@ -96,6 +96,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
+- **Film grain** (videos and images): gives over-smooth, plastic-looking upscales a natural texture. Pick a look and an
+  amount; *Grain only* adds it to files that are already upscaled. See [Film grain](#film-grain).
 - **Output**: output folder (default: next to the source), image format (PNG / WebP / JPEG), video codec and container.
 - **Progress and log**: current file and stage with fps and ETA, file and queue progress, full log
   (also saved to `~/Library/Application Support/UpscaleForge/Logs`).
@@ -151,6 +153,31 @@ The ncnn engines are universal macOS builds; Vulkan runs on Metal through Molten
 The current waifu2x and SRMD macOS builds have no working CPU mode, so CPU is only offered for Real-CUGAN, RealSR,
 RIFE and PyTorch. [Anime4KCPP](https://github.com/TianZerL/Anime4KCPP) only publishes Windows builds, so it is not
 included yet.
+
+### Film grain
+
+| Look | What it is |
+|---|---|
+| Subtle | barely visible; takes the plastic look off skin and flat areas |
+| 35 mm film | fine grain, a little stronger in the shadows; a good start for live action |
+| 16 mm film | clearly visible, coarser, a little colour |
+| Heavy / vintage | strong and coarse, for old or low-light footage |
+| Even noise | the same fine noise at every brightness, like AddGrain |
+
+*Amount* scales the strength (0-300 %). *Fine-tune* opens the values behind the look, modelled on GrainFactory3: strength
+and size for shadows, midtones and highlights, the brightness where they blend into each other, colour, and the seed.
+Strength is the grain's standard deviation in 8-bit levels, so the numbers are not the ones of GrainFactory3 or AddGrain.
+Size is in pixels at 1080p and grows with the output, so a look is the same at 1080p and 4K.
+
+- Grain is the last step, after upscaling, interpolation and the resize, and is added in 16 bits with FFmpeg's own filters
+  on the CPU. It works with every engine and codec. Pure black and white stay clean, so letterbox bars get none.
+- The pattern changes every frame and depends only on the settings and the frame number: a resumed job gets the same grain.
+- *Grain only* keeps the file's size and frame rate, needs no engine, and keeps HDR10 / HLG tags. With interpolation on as
+  well, the video is interpolated and grained but not upscaled.
+- A preview with grain keeps the upscaled section without it. The next preview that changes only the grain reuses
+  that, so it takes seconds even with a slow model, and both can be picked under *Compare*.
+- Grain makes the lossless / ProRes file bigger, and a low-bitrate x265 or AV1 encode smooths it away again. Give that encode
+  enough quality (x265: `--tune grain`), or use the encoder's own grain synthesis there instead (SVT-AV1: `film-grain`).
 
 ### Frame interpolation
 
@@ -282,12 +309,12 @@ interpolation, chunking and resume work on them as on any progressive video (res
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.9.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.10.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.9.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
@@ -319,7 +346,7 @@ optionally presses *Preview*, renders each compare mode and times two seconds of
 `--upscale <file> res=1920x1080 fit=Crop` (or `res=custom cw=1000 ch=0`) sets the output size;
 `--link <url>` adds a model the way *Add from link* does.
 `--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
-makes a preview encode.
+makes a preview encode; `grain=35mm gamount=150` (or `grain=4/3/2 gsize=1.5 gcolor=20`) adds film grain, `gonly=1` without upscaling.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
 which diffusion models are offered).
 

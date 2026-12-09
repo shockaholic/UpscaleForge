@@ -20,6 +20,8 @@ public sealed record PreviewInfo(string Path, long StartFrame, int Seconds, stri
 /// Preview encodes: a few seconds of a video from a chosen frame, run through the same pipeline and settings as the
 /// whole file, to judge the look before committing to a long job. The section is first cut losslessly (FFV1 video,
 /// FLAC audio) so it starts on exactly the chosen frame; previews are kept per source in Temp/previews.
+/// With film grain the section is first processed without it, then the grain is added to that preview. The next preview
+/// that differs only in the grain reuses the upscaled one, so trying grain settings takes seconds even with slow engines.
 /// </summary>
 public static partial class PreviewEncoder
 {
@@ -44,13 +46,30 @@ public static partial class PreviewEncoder
         var dir = Folder(tempRoot, input);
         if (!Directory.Exists(dir)) return [];
         return Directory.EnumerateFiles(dir)
-            .Where(f => !Path.GetFileName(f).StartsWith("cut_") && !f.EndsWith(".part"))
+            .Where(f => !Path.GetFileName(f).StartsWith("cut_") && !f.EndsWith(".part") && !f.EndsWith(KeyExtension))
             .Select(f => (f, m: NameRx().Match(Path.GetFileName(f))))
             .Where(x => x.m.Success)
             .Select(x => new PreviewInfo(x.f, long.Parse(x.m.Groups["f"].Value, CultureInfo.InvariantCulture),
                 int.Parse(x.m.Groups["d"].Value, CultureInfo.InvariantCulture), x.m.Groups["tag"].Value, File.GetLastWriteTime(x.f)))
             .OrderByDescending(p => p.Created).ToList();
     }
+
+    /// <summary>Written next to a preview without grain: a hash of everything that made it, see <see cref="Key"/>.</summary>
+    const string KeyExtension = ".key";
+
+    /// <summary>Everything a preview's picture depends on except the film grain.</summary>
+    static string Key(string input, long startFrame, int seconds, UpscaleContext ctx, FieldPlan fields)
+    {
+        var fi = new FileInfo(input);
+        var o = Json.Clone(ctx.Output);
+        (o.Grain, o.SendToVidz, o.ChunkFrames) = (new(), false, 0);
+        var key = $"{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{startFrame}|{seconds}|{Json.Serialize(ctx.Engine)}|{Json.Serialize(o)}|{fields.Filter}" +
+                  (ctx.Interpolation is { Enabled: true } ip ? "|" + Json.Serialize(ip) : "");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+    }
+
+    static string? FindByKey(string dir, string key) => Directory.EnumerateFiles(dir, "*" + KeyExtension)
+        .Where(k => File.ReadAllText(k) == key).Select(k => k[..^KeyExtension.Length]).FirstOrDefault(File.Exists);
 
     /// <summary>The start frame actually used: the preview is moved back so it ends inside the video.</summary>
     public static long ClampStart(MediaInfo src, long startFrame, int seconds)
@@ -73,6 +92,15 @@ public static partial class PreviewEncoder
         // A video shorter than the preview length is previewed whole.
         seconds = (int)Math.Max(1, Math.Min(seconds, Math.Floor(Math.Max(1, src.FrameCountEstimate) / src.Fps)));
         var dir = AppPaths.Ensure(Folder(ctx.TempRoot, input));
+        var grain = ctx.Output.Grain;
+        bool grainAfter = grain is { HasEffect: true, Only: false };
+        // Taken now: the run changes the settings (scale, model).
+        var key = Key(input, startFrame, seconds, ctx, fields);
+        if (grainAfter && FindByKey(dir, key) is { } ready)
+        {
+            ctx.Log($"Film grain preview: reusing the upscaled frames of {Path.GetFileName(ready)}");
+            return await AddGrainAsync(ready, dir, ctx, 0, ct);
+        }
         var clip = Path.Combine(dir, $"cut_{SafeStem(input)}_f{startFrame}_{seconds}s.mkv");
         ctx.Log($"Preview: {seconds} s from {PreviewInfo.FormatTime(startFrame / src.Fps)} (frame {startFrame}) of {Path.GetFileName(input)}");
         ctx.Progress?.Report(new(0, "Cutting the preview section"));
@@ -111,22 +139,28 @@ public static partial class PreviewEncoder
             }
 
             var inner = ctx.Progress;
+            double share = grainAfter ? 0.87 : 0.97;
+            var noGrain = Json.Clone(ctx.Output);
+            noGrain.Grain.Enabled = false;
             var run = new UpscaleContext
             {
                 Engine = ctx.Engine,
-                Output = ctx.Output,
+                Output = grainAfter ? noGrain : ctx.Output,
                 Interpolation = ctx.Interpolation,
                 TempRoot = ctx.TempRoot,
                 OutputDirectory = dir,
                 Log = ctx.Log,
                 Fields = fields,
-                Progress = inner is null ? null : new SyncProgress<JobProgress>(p => inner.Report(new(0.03 + 0.97 * p.Fraction, p.Stage))),
+                Progress = inner is null ? null : new SyncProgress<JobProgress>(p => inner.Report(new(0.03 + share * p.Fraction, p.Stage))),
             };
             var output = await Upscaler.RunAsync(clip, run, ct);
             // "cut_name_f123_10s_tag.mkv" -> "name_f123_10s_tag.mkv"
             var final = Path.Combine(dir, Path.GetFileName(output)[4..]);
+            File.Delete(final + KeyExtension);
             if (File.Exists(final)) File.Delete(final);
             File.Move(output, final);
+            if (grainAfter || !grain.HasEffect) await File.WriteAllTextAsync(final + KeyExtension, key, ct);
+            if (grainAfter) return await AddGrainAsync(final, dir, ctx, 0.9, ct);
             ctx.Log($"Preview ready: {final}");
             return final;
         }
@@ -134,6 +168,29 @@ public static partial class PreviewEncoder
         {
             try { File.Delete(clip); } catch { }
         }
+    }
+
+    /// <summary>Adds the grain to a preview made without it: "name_f123_10s_tag.mkv" -> "name_f123_10s_tag_grain-35mm.mkv".</summary>
+    static async Task<string> AddGrainAsync(string preview, string dir, UpscaleContext ctx, double done, CancellationToken ct)
+    {
+        var output = Json.Clone(ctx.Output);
+        output.Grain.Only = true;
+        var old = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(preview)}_{FilmGrain.Tag(output.Grain)}{output.VideoExtension}");
+        if (File.Exists(old)) File.Delete(old);
+        var inner = ctx.Progress;
+        var made = await Upscaler.RunAsync(preview, new UpscaleContext
+        {
+            Engine = ctx.Engine,
+            Output = output,
+            TempRoot = ctx.TempRoot,
+            OutputDirectory = dir,
+            Log = ctx.Log,
+            Progress = inner is null ? null : new SyncProgress<JobProgress>(p => inner.Report(new(done + (1 - done) * p.Fraction, p.Stage))),
+        }, ct);
+        // Spelled like List does (the run returns a normalised path), so the player finds and selects it.
+        var final = Path.Combine(dir, Path.GetFileName(made));
+        ctx.Log($"Preview ready: {final}");
+        return final;
     }
 
     /// <summary>Reports on the caller's thread (Progress&lt;T&gt; would post, reordering the mapped values).</summary>

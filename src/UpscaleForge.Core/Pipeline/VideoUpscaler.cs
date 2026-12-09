@@ -40,20 +40,22 @@ public static class VideoUpscaler
         var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
         var probed = await MediaProbe.ProbeAsync(input, ct);
         if (probed.Width <= 0 || probed.Height <= 0) throw new InvalidOperationException("No video stream found.");
-        var fields = ctx.Fields ?? await FieldProcessing.ResolveAsync(ctx.Output.Fields, probed, ctx.Log, ct);
+        var interp = ctx.Interpolation is { Enabled: true } i ? i : null;
+        // Grain only: the source's own frames go straight to the encoder, at their own size and rate.
+        bool direct = ctx.Output.Grain.OnlyGrain && interp is null;
+        var fields = direct ? FieldPlan.None : ctx.Fields ?? await FieldProcessing.ResolveAsync(ctx.Output.Fields, probed, ctx.Log, ct);
         // From here on the source is described as the engines see it: progressive, at the rate after deinterlacing / IVTC.
         var src = FieldProcessing.Apply(probed, fields);
-        var interp = ctx.Interpolation is { Enabled: true } i ? i : null;
-        bool upscale = interp?.SkipUpscale != true;
+        bool upscale = !direct && interp?.SkipUpscale != true;
         int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
-        var resize = OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect);
+        var resize = direct ? null : OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect);
         var resized = resize is not null && resize.Filter(outW, outH) is not null ? $" -> resized to {resize.Describe}" : "";
         ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH}{resized} {VideoCodecs.Label(ctx.Output.VideoCodec)}" +
                 (interp is null ? "" : $", {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model} {interp.Multiplier}x frame rate " +
                                        $"({src.Fps:0.###} -> {src.Fps * interp.Multiplier:0.###} fps)"));
         bool torch = upscale && ctx.Engine.Engine == EngineKind.PyTorch;
-        if (src.IsHdr)
+        if (src.IsHdr && !direct)
             ctx.Log(torch
                 ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
                 : "Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
@@ -64,7 +66,7 @@ public static class VideoUpscaler
         {
             Source = input,
             ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
-                : torch ? StreamChunkFrames(src.Fps)
+                : torch || direct ? StreamChunkFrames(src.Fps)
                 : upscale && DiffusionCatalog.IsDiffusion(ctx.Engine.Engine) ? DiffusionCatalog.ChunkFrames(ctx.Engine.Engine,
                     DiffusionCatalog.SeedVr2Batch(Hardware.SystemHardware.MemoryGB, ctx.Engine.Model, outW, outH))
                 : AutoChunkFrames(outW, outH),
@@ -79,10 +81,18 @@ public static class VideoUpscaler
         long total = Math.Max(1, src.FrameCountEstimate);
         int chunksEstimate = (int)Math.Ceiling(total / (double)state.ChunkFrames);
         if (state.Completed > 0) ctx.Log($"Resuming after chunk {state.Completed} of about {chunksEstimate} ({state.FramesDone} frames already done).");
-        ctx.Log(torch
+        ctx.Log(torch || direct
             ? $"Streaming in memory; a resume point every {state.ChunkFrames} frames (about {chunksEstimate} segments). Work folder: {work}"
             : $"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
         if (torch && interp is not null) ctx.Log("Interpolation needs image files, so PyTorch output goes through chunk folders.");
+
+        GrainPlates? grain = null;
+        if (ctx.Output.Grain.HasEffect)
+        {
+            ctx.Log("Film grain: " + FilmGrain.Describe(ctx.Output.Grain));
+            ctx.Progress?.Report(new(0, "Preparing film grain"));
+            grain = await FilmGrain.PrepareAsync(ctx.Output.Grain, resize?.Width ?? outW, resize?.Height ?? outH, work, ct);
+        }
 
         var started = DateTime.UtcNow;
         long framesAtStart = state.FramesDone;
@@ -96,8 +106,9 @@ public static class VideoUpscaler
             ctx.Progress?.Report(new(f, $"{stage} ({frames}/{total} frames{speed}{eta})"));
         }
 
-        if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, ctx, Report, ct);
-        else await ChunkedAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, chunksEstimate, ctx, Report, ct);
+        if (direct) await DirectAsync(ffmpeg, input, src, state, statePath, work, grain, ctx, Report, ct);
+        else if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, grain, ctx, Report, ct);
+        else await ChunkedAsync(ffmpeg, input, src, fields.Filter, state, statePath, work, chunksEstimate, grain, ctx, Report, ct);
 
         if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
         ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
@@ -110,7 +121,7 @@ public static class VideoUpscaler
 
     /// <summary>ncnn engines: decode to PNG chunk folders, upscale each folder, encode each to a segment.</summary>
     static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, string? fields, VideoJobState state, string statePath, string work,
-        int chunksEstimate, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+        int chunksEstimate, GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         void Report(string stage) => report(stage, state.FramesDone);
 
@@ -155,7 +166,7 @@ public static class VideoUpscaler
             await foreach (var chunk in toEncode.Reader.ReadAllAsync(token))
             {
                 Report($"Encoding chunk {chunk.Index + 1}");
-                await EncodeChunkAsync(ffmpeg, chunk, src, work, ctx, token);
+                await EncodeChunkAsync(ffmpeg, chunk, src, work, (long)chunk.Index * state.ChunkFrames, grain, ctx, token);
                 Directory.Delete(chunk.Dir, true);
                 state.Completed = chunk.Index + 1;
                 state.FramesDone += chunk.Frames;
@@ -188,6 +199,7 @@ public static class VideoUpscaler
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
         if (fields.Filter is not null) key += "|" + fields.Filter;
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
+        if (ctx.Output.Grain.Enabled) key += "|" + Json.Serialize(ctx.Output.Grain);
         if (ctx.Output.Resolution != OutputResolution.Model)
             key += $"|{ctx.Output.Resolution}|{ctx.Output.CustomWidth}x{ctx.Output.CustomHeight}|{ctx.Output.Fit}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16].ToLowerInvariant();
@@ -294,11 +306,71 @@ public static class VideoUpscaler
     }
 
     /// <summary>
+    /// Grain only: one FFmpeg run per segment decodes the source, adds the grain and encodes. Nothing else changes: same
+    /// size, frame rate and (for HDR) transfer function.
+    /// </summary>
+    static async Task DirectAsync(string ffmpeg, string input, MediaInfo src, VideoJobState state, string statePath, string work,
+        GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+    {
+        long total = src.FrameCountEstimate;
+        try
+        {
+            while (true)
+            {
+                int index = state.Completed;
+                long first = (long)index * state.ChunkFrames, got = 0;
+                var seg = SegmentPath(work, index, ctx.Output);
+                var tmp = seg + ".part" + Path.GetExtension(seg);
+                var (seek, trim) = first > 0 ? FrameReader.Seek(src, first) : ([], null);
+                var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error", "-progress", "pipe:1" };
+                args.AddRange(seek);
+                args.AddRange(["-i", input]);
+                var head = (trim is null ? "" : trim + ",") + $"fps={src.FrameRate}," +
+                           $"scale=in_color_matrix={VideoCodecs.SourceMatrix(src)}:flags=accurate_rnd+full_chroma_int,format=gbrp16le";
+                args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, TorchImageUpscaler.IsDeep(src.PixFmt),
+                    grain: grain is null ? null : new(grain, src.FrameRate, first), head: head, transfer: src.IsHdr ? src.ColorTransfer : "bt709"));
+                if (grain is null) args.AddRange(["-map", "0:v:0"]);
+                args.AddRange(["-fps_mode", "cfr", "-r", src.FrameRate, "-frames:v", state.ChunkFrames.ToString(CultureInfo.InvariantCulture), "-y", tmp]);
+                var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
+                if (index == 0) ctx.Log(spec.CommandLine);
+                report("Adding film grain", first);
+                var errors = new StringBuilder();
+                int code = await ProcessRunner.RunAsync(spec, line =>
+                {
+                    if (line.StartsWith("frame=") && long.TryParse(line.AsSpan(6).Trim(), out var n)) { got = n; report("Adding film grain", first + n); }
+                    else if (!ProgressLine(line)) lock (errors) errors.AppendLine(line);
+                }, ct);
+                // The length is an estimate, so the run after the last full segment may find no frames left.
+                bool end = got == 0 && index > 0 && first >= total - 1;
+                if (code != 0 && !end)
+                {
+                    ctx.Log($"FFmpeg (film grain) failed (exit code {code}): {spec.CommandLine}\n{errors}");
+                    throw new InvalidOperationException($"FFmpeg (film grain) failed (exit code {code}). {errors.ToString().Trim().Split('\n').Last()}");
+                }
+                if (got == 0) { try { File.Delete(tmp); } catch { } break; }
+                File.Move(tmp, seg, true);
+                state.Completed = index + 1;
+                state.FramesDone = first + got;
+                Json.Save(statePath, state);
+                if (got < state.ChunkFrames) break;
+            }
+        }
+        catch when (ct.IsCancellationRequested)
+        {
+            ctx.Log($"Stopped. {state.Completed} segment(s) are kept; starting this file again resumes from there.");
+            throw new OperationCanceledException(ct);
+        }
+    }
+
+    /// <summary>"key=value" lines of FFmpeg's -progress output (one word before the "=").</summary>
+    static bool ProgressLine(string line) => line.IndexOf('=') is > 0 and var i && line.AsSpan(0, i).IndexOfAny(' ', ':', '[') < 0;
+
+    /// <summary>
     /// PyTorch: one decoder feeds one long-running worker through a pipe; the worker's output frames go straight into
     /// FFmpeg encoders, a new one (and segment file) every ChunkFrames frames. No frame touches the disk.
     /// </summary>
     static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, VideoJobState state, string statePath, string work,
-        UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+        GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         int scale = ctx.Engine.Scale;
         int outW = src.Width * scale, outH = src.Height * scale;
@@ -353,7 +425,8 @@ public static class VideoUpscaler
                         "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", $"{outW}x{outH}", "-framerate", src.FrameRate, "-i", "pipe:0",
                     };
                     args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true,
-                        OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), outW, outH));
+                        OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), outW, outH,
+                        grain is null ? null : new(grain, src.FrameRate, (long)index * state.ChunkFrames)));
                     args.AddRange(["-y", encTmp]);
                     var encSpec = new ProcessSpec { FileName = ffmpeg, Args = args };
                     if (index == state.Completed) ctx.Log(encSpec.CommandLine);
@@ -478,20 +551,24 @@ public static class VideoUpscaler
         Directory.Delete(outDir, true);
     }
 
-    static async Task EncodeChunkAsync(string ffmpeg, Chunk chunk, MediaInfo src, string work, UpscaleContext ctx, CancellationToken ct)
+    static async Task EncodeChunkAsync(string ffmpeg, Chunk chunk, MediaInfo src, string work, long firstFrame, GrainPlates? grain,
+        UpscaleContext ctx, CancellationToken ct)
     {
         var seg = SegmentPath(work, chunk.Index, ctx.Output);
         var tmp = seg + ".part" + Path.GetExtension(seg);
         bool interp = ctx.Interpolation is { Enabled: true };
+        int mult = interp ? ctx.Interpolation!.Multiplier : 1;
+        var rate = interp ? InterpolationCatalog.MultiplyRate(src.FrameRate, mult) : src.FrameRate;
         var args = new List<string>
         {
             "-hide_banner", "-nostdin", "-loglevel", "error",
-            "-framerate", interp ? InterpolationCatalog.MultiplyRate(src.FrameRate, ctx.Interpolation!.Multiplier) : src.FrameRate,
+            "-framerate", rate,
             "-start_number", "1", "-i", interp ? Path.Combine(chunk.Dir, "interp", "%08d.png") : Path.Combine(chunk.Dir, "out", "f%08d.png"),
         };
         int scale = ctx.Interpolation is { Enabled: true, SkipUpscale: true } ? 1 : ctx.Engine.Scale;
         args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, false,
-            OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), src.Width * scale, src.Height * scale));
+            OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), src.Width * scale, src.Height * scale,
+            grain is null ? null : new(grain, rate, firstFrame * mult)));
         args.AddRange(["-y", tmp]);
         var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
         if (chunk.Index == 0) ctx.Log(spec.CommandLine);

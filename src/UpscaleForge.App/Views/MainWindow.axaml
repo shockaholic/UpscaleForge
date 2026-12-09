@@ -272,6 +272,63 @@
                   </StackPanel>
                 </Border>
 
+                <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="FILM GRAIN" Classes="h" VerticalAlignment="Center" />
+                      <ToggleSwitch Grid.Column="1" IsChecked="{Binding GrainEnabled}" OnContent="On" OffContent="Off" />
+                    </Grid>
+                    <StackPanel Spacing="8" IsVisible="{Binding GrainEnabled}">
+                      <Grid ColumnDefinitions="110,*">
+                        <TextBlock Text="Look" Classes="label" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding GrainLooks}" SelectedItem="{Binding SelectedGrainLook}" />
+                      </Grid>
+                      <Grid ColumnDefinitions="110,*,50">
+                        <TextBlock Text="Amount" Classes="label" />
+                        <Slider Grid.Column="1" Value="{Binding GrainAmount}" Minimum="0" Maximum="300" SmallChange="5" LargeChange="25"
+                                TickFrequency="5" IsSnapToTickEnabled="True" ToolTip.Tip="Scales all three strengths" />
+                        <TextBlock Grid.Column="2" Text="{Binding GrainAmountLabel}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                      </Grid>
+                      <Expander Header="Fine-tune" HorizontalAlignment="Stretch" x:Name="GrainExpander">
+                        <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="112,*,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6">
+                          <TextBlock Grid.Column="1" Text="Strength" Classes="dim" ToolTip.Tip="Standard deviation in 8-bit levels" />
+                          <TextBlock Grid.Column="2" Text="Size (px at 1080p)" Classes="dim" ToolTip.Tip="Grows with the output size: 1.5 is 3 pixels at 4K" />
+                          <TextBlock Grid.Row="1" Text="Shadows" Classes="label" />
+                          <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GrainShadowStrength}" Minimum="0" Maximum="40" Increment="0.2" FormatString="0.0#" Margin="0,0,6,0" />
+                          <NumericUpDown Grid.Row="1" Grid.Column="2" Value="{Binding GrainShadowSize}" Minimum="1" Maximum="8" Increment="0.1" FormatString="0.0#" />
+                          <TextBlock Grid.Row="2" Text="Midtones" Classes="label" />
+                          <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding GrainMidStrength}" Minimum="0" Maximum="40" Increment="0.2" FormatString="0.0#" Margin="0,0,6,0" />
+                          <NumericUpDown Grid.Row="2" Grid.Column="2" Value="{Binding GrainMidSize}" Minimum="1" Maximum="8" Increment="0.1" FormatString="0.0#" />
+                          <TextBlock Grid.Row="3" Text="Highlights" Classes="label" />
+                          <NumericUpDown Grid.Row="3" Grid.Column="1" Value="{Binding GrainHighlightStrength}" Minimum="0" Maximum="40" Increment="0.2" FormatString="0.0#" Margin="0,0,6,0" />
+                          <NumericUpDown Grid.Row="3" Grid.Column="2" Value="{Binding GrainHighlightSize}" Minimum="1" Maximum="8" Increment="0.1" FormatString="0.0#" />
+                        </Grid>
+                        <TextBlock Text="Brightness (0-255) where one zone blends into the next: start, end" Classes="dim" />
+                        <Grid ColumnDefinitions="112,*,*" RowDefinitions="Auto,Auto" RowSpacing="6">
+                          <TextBlock Text="Shadow → mid" Classes="label" />
+                          <NumericUpDown Grid.Column="1" Value="{Binding GrainShadowMixStart}" Minimum="0" Maximum="255" Increment="4" FormatString="0" Margin="0,0,6,0" />
+                          <NumericUpDown Grid.Column="2" Value="{Binding GrainShadowMixEnd}" Minimum="0" Maximum="255" Increment="4" FormatString="0" />
+                          <TextBlock Grid.Row="1" Text="Mid → high" Classes="label" />
+                          <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GrainHighlightMixStart}" Minimum="0" Maximum="255" Increment="4" FormatString="0" Margin="0,0,6,0" />
+                          <NumericUpDown Grid.Row="1" Grid.Column="2" Value="{Binding GrainHighlightMixEnd}" Minimum="0" Maximum="255" Increment="4" FormatString="0" />
+                        </Grid>
+                        <Grid ColumnDefinitions="112,*,*" RowDefinitions="Auto,Auto" RowSpacing="6">
+                          <TextBlock Text="Colour %" Classes="label" />
+                          <NumericUpDown Grid.Column="1" Value="{Binding GrainColor}" Minimum="0" Maximum="100" Increment="5" FormatString="0" Margin="0,0,6,0" />
+                          <TextBlock Grid.Column="2" Text="0 = monochrome" Classes="dim" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="1" Text="Seed" Classes="label" />
+                          <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GrainSeed}" Minimum="0" Maximum="999999" Increment="1" FormatString="0" Margin="0,0,6,0" />
+                          <TextBlock Grid.Row="1" Grid.Column="2" Text="another pattern" Classes="dim" VerticalAlignment="Center" />
+                        </Grid>
+                        </StackPanel>
+                      </Expander>
+                      <CheckBox Content="Grain only (no upscaling)" IsChecked="{Binding GrainOnly}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding GrainNote}" Classes="dim" TextWrapping="Wrap" />
+                  </StackPanel>
+                </Border>
+
                 <TextBlock Text="{Binding EngineWarning}" Foreground="OrangeRed" TextWrapping="Wrap" Margin="4,0,4,10"
                            IsVisible="{Binding EngineWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 

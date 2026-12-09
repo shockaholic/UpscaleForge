@@ -175,8 +175,8 @@ public partial class UpscaleViewModel
         RefreshEngineWarning();
     }
 
-    /// <summary>The engine card is greyed out in "interpolation only" mode.</summary>
-    public bool UpscaleControlsEnabled => !(Interp.Enabled && Interp.SkipUpscale);
+    /// <summary>The engine card is greyed out in "interpolation only" and "grain only" mode.</summary>
+    public bool UpscaleControlsEnabled => !(Interp.Enabled && Interp.SkipUpscale) && !Grain.OnlyGrain;
 
     // ------------------------------------------------------------------ presets
 
@@ -280,5 +280,6 @@ public partial class UpscaleViewModel
         RebuildInterpOptions();
         SelectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
         LoadResolution();
+        GrainModeChanged();
     }
 }

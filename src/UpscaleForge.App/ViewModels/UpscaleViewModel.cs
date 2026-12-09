@@ -405,7 +405,7 @@ public partial class UpscaleViewModel : ObservableObject
             EngineBlocked = true;
             return;
         }
-        if (interp is { Enabled: true, SkipUpscale: true }) { EngineWarning = ""; EngineBlocked = false; return; }
+        if (interp is { Enabled: true, SkipUpscale: true } || _output.Grain.OnlyGrain) { EngineWarning = ""; EngineBlocked = false; return; }
         var info = EngineCatalog.Get(_engine.Engine);
         if (info.IsDiffusion)
         {

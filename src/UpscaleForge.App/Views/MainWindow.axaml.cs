@@ -35,6 +35,7 @@ public partial class MainWindow : Window, IUiServices
         if (DataContext is not MainViewModel vm) return;
         // UPSCALEFORGE_SCREENSHOT_HEIGHT=1400 makes the window taller, to see the cards below the fold.
         if (int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_HEIGHT"), out var h) && h > 0) Height = h;
+        GrainExpander.IsExpanded = true;
         await Task.Delay(2500); // let probes and the tool check fill in
         // UPSCALEFORGE_AUTOSTART=1 also runs the queue first (tests the UI's run loop end to end).
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_AUTOSTART") == "1")

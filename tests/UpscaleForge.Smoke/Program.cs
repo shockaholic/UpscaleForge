@@ -14,6 +14,7 @@ using UpscaleForge.Core.Tools;
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
 //        fields=Auto|Off|Deinterlace|DeinterlaceDouble|InverseTelecine (deinterlace / IVTC first; Auto detects)
+//        grain=subtle|35mm|16mm|vintage|even|<shadow>/<mid>/<highlight> gamount=100 gcolor=0 gsize=1 gonly=1 (film grain; gonly: no upscaling)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
 //   --grab <video> <frame...>          checks the player's frame seeks: each grabbed frame must equal that frame decoded in order
@@ -189,6 +190,31 @@ static int SelfTest()
                                                    && Presets.BuiltIn(46, 32).Any(p => p.Engine.Model == "7b")
                                                    && !Presets.BuiltIn(34, 24).Any(p => p.Engine.Model == "7b")
                                                    && DiffusionCatalog.SeedVr2Batch(46, "7b", 1920, 1080) == 5);
+    // Film grain: textures have the requested strength and are reproducible (a resumed job must get the same grain).
+    static (double Mean, double Std) Stats(ushort[] p)
+    {
+        double mean = p.Average(v => (double)v);
+        return (mean / 257, Math.Sqrt(p.Average(v => (v - mean) * (v - mean))) / 257);
+    }
+    var tex = FilmGrain.Texture(401, 300, 3, 2.5, 0, 7);
+    var (gMean, gStd) = Stats(tex[0]);
+    Check("grain: texture strength", tex.Length == 1 && Math.Abs(gMean - 32768 / 257.0) < 0.02 && Math.Abs(gStd - 3) < 0.02);
+    Check("grain: same seed, same texture", FilmGrain.Texture(401, 300, 3, 2.5, 0, 7)[0].SequenceEqual(tex[0])
+                                            && !FilmGrain.Texture(401, 300, 3, 2.5, 0, 8)[0].SequenceEqual(tex[0]));
+    var rgbTex = FilmGrain.Texture(400, 300, 3, 1, 40, 0);
+    Check("grain: colour keeps the strength", rgbTex.Length == 3 && rgbTex.All(p => Math.Abs(Stats(p).Std - 3) < 0.05));
+    Check("grain: size follows the output", FilmGrain.SizeFactor(3840, 1600) == 2 && FilmGrain.SizeFactor(1440, 1080) == 1 && FilmGrain.SizeFactor(1080, 1920) == 1);
+    var gset = new GrainSettings { Enabled = true };
+    FilmGrain.ApplyLook(gset, "16mm");
+    Check("grain: tags", FilmGrain.Tag(gset) == "grain-16mm" && FilmGrain.Tag(new() { Look = "subtle", Amount = 150 }) == "grain-subtle-150"
+        && FilmGrain.Tag(new() { Look = "custom", ShadowStrength = 4, MidStrength = 3, HighlightStrength = 2, Amount = 50 }) == "grain-2-1.5-1");
+    var gapp = new AppSettings();
+    gapp.Output.Grain.Enabled = gapp.Output.Grain.Only = true;
+    var gpreset = Presets.FromCurrent("g", gapp);
+    Presets.Apply(Presets.BuiltIn(128)[0], gapp);
+    Check("grain: a built-in preset turns grain-only off, keeps the grain", gapp.Output.Grain is { Enabled: true, Only: false });
+    Presets.Apply(gpreset, gapp);
+    Check("grain: saved in user presets", gapp.Output.Grain.OnlyGrain && !ReferenceEquals(gapp.Output.Grain, gpreset.Grain));
     Check("hardware: VRAM counts as VRAM / 0.7", (int)Math.Round(32 / 0.7) == 46);
     Check("hardware: nvidia-smi picks the largest GPU",
         SystemHardware.ParseNvidiaSmi("NVIDIA GeForce RTX 4060, 8188\nNVIDIA GeForce RTX 5090, 32607\n") is { Name: "NVIDIA GeForce RTX 5090", Bytes: 32607L * 1024 * 1024 });
@@ -452,6 +478,18 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Fit = Enum.Parse<ResizeFit>(Get("fit", "Fit"), true),
         Fields = Enum.Parse<FieldMode>(Get("fields", "Auto"), true),
     };
+    if (Get("grain", "") is { Length: > 0 } look)
+    {
+        var g = output.Grain;
+        g.Enabled = true;
+        FilmGrain.ApplyLook(g, look.Contains('/') ? FilmGrain.CustomLook : look);
+        if (look.Split('/').Select(v => double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0).ToArray() is [var gs, var gm, var gh])
+            (g.ShadowStrength, g.MidStrength, g.HighlightStrength) = (gs, gm, gh);
+        g.Amount = int.Parse(Get("gamount", "100"));
+        g.Color = int.Parse(Get("gcolor", g.Color.ToString()));
+        if (double.TryParse(Get("gsize", ""), System.Globalization.CultureInfo.InvariantCulture, out var size)) g.ShadowSize = g.MidSize = g.HighlightSize = size;
+        g.Only = Get("gonly", "0") == "1";
+    }
     InterpolationSettings? interp = null;
     if (Get("interp", "") is { Length: > 0 } ie)
     {

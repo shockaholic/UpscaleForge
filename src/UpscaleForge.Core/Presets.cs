@@ -21,6 +21,8 @@ public sealed class Preset
     public int CustomWidth { get; set; }
     public int CustomHeight { get; set; }
     public ResizeFit Fit { get; set; }
+    /// <summary>Film grain; null = leave the current one.</summary>
+    public GrainSettings? Grain { get; set; }
     /// <summary>OpenModelDB model the PyTorch engine needs; downloaded the first time the preset is applied.</summary>
     public string OmdbModelId { get; set; } = "";
     public bool BuiltIn { get; set; }
@@ -112,6 +114,7 @@ public static class Presets
         CustomWidth = s.Output.CustomWidth,
         CustomHeight = s.Output.CustomHeight,
         Fit = s.Output.Fit,
+        Grain = Json.Clone(s.Output.Grain),
     };
 
     /// <summary>Copies a preset into the settings. A PyTorch preset's model may still need downloading (see OmdbModelId).</summary>
@@ -126,6 +129,8 @@ public static class Presets
             if (p.CustomWidth > 0 || p.CustomHeight > 0) { s.Output.CustomWidth = p.CustomWidth; s.Output.CustomHeight = p.CustomHeight; }
             s.Output.Fit = p.Fit;
         }
+        if (p.Grain is { } g) s.Output.Grain = Json.Clone(g);
+        else s.Output.Grain.Only = false;   // the preset picks an engine, so it has to run
         s.Preset = p.Name;
     }
 

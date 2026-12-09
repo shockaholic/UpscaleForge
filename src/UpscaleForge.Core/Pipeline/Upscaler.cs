@@ -33,6 +33,14 @@ public static class Upscaler
         if (!File.Exists(input)) throw new FileNotFoundException("Source file not found: " + input);
         var kind = MediaProbe.KindOf(input);
         var interp = kind == MediaKind.Video && ctx.Interpolation is { Enabled: true } ip ? ip : null;
+        var grain = ctx.Output.Grain;
+        var grainTag = grain.HasEffect ? "_" + FilmGrain.Tag(grain) : "";
+        if (grain.OnlyGrain)
+        {
+            // With interpolation switched on as well, the video is interpolated and grained but not upscaled.
+            if (interp is not null) interp.SkipUpscale = true;
+            else if (kind is MediaKind.Image or MediaKind.Video) return await GrainOnlyAsync(input, kind, ctx, ct);
+        }
         if (interp is not null)
         {
             InterpolationCatalog.Normalize(interp);
@@ -56,7 +64,7 @@ public static class Upscaler
         if (interp is { SkipUpscale: true })
         {
             ToolManager.Require(ToolCatalog.FFmpeg);
-            var outOnly = OutputPath(input, ctx.OutputDirectory, InterpolationCatalog.Tag(interp) + (resize is null ? "" : "_" + resize.Tag), ctx.Output.VideoExtension);
+            var outOnly = OutputPath(input, ctx.OutputDirectory, InterpolationCatalog.Tag(interp) + (resize is null ? "" : "_" + resize.Tag) + grainTag, ctx.Output.VideoExtension);
             ctx.Log($"{Path.GetFileName(input)} -> {outOnly}");
             ctx.Log($"Interpolation only: {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model}, {interp.Multiplier}x frame rate");
             return await VideoUpscaler.RunAsync(input, outOnly, ctx, ct);
@@ -105,7 +113,7 @@ public static class Upscaler
 
         var ext = kind == MediaKind.Image ? ctx.Output.ImageExtension : ctx.Output.VideoExtension;
         var tag = EngineCatalog.Tag(ctx.Engine) + (interp is null ? "" : "_" + InterpolationCatalog.Tag(interp))
-                  + (resize is null ? "" : "_" + resize.Tag);
+                  + (resize is null ? "" : "_" + resize.Tag) + grainTag;
         var output = OutputPath(input, ctx.OutputDirectory, tag, ext);
         ctx.Log($"{Path.GetFileName(input)} -> {output}");
         if (torch is not null)
@@ -129,6 +137,7 @@ public static class Upscaler
                 ? await TorchImageUpscaler.RunAsync(input, output, torch, ctx, ct)
                 : await ImageUpscaler.RunAsync(input, output, ctx, ct);
             if (resize is not null) await OutputResolution.ResizeImageAsync(done, resize, ctx.Log, ct);
+            if (grain.HasEffect) await FilmGrain.ApplyToImageAsync(done, done, grain, ctx.TempRoot, ctx.Log, ct);
             return done;
         }
         return kind switch
@@ -136,6 +145,29 @@ public static class Upscaler
             MediaKind.Video => await VideoUpscaler.RunAsync(input, output, ctx, ct),
             _ => throw new NotSupportedException("Not an image or video file: " + input),
         };
+    }
+
+    /// <summary>Adds film grain to a file that is already upscaled: same size and frame rate, no engine involved.</summary>
+    static async Task<string> GrainOnlyAsync(string input, MediaKind kind, UpscaleContext ctx, CancellationToken ct)
+    {
+        ToolManager.Require(ToolCatalog.FFmpeg);
+        var grain = ctx.Output.Grain;
+        if (!grain.HasEffect) throw new InvalidOperationException("Film grain only: every strength is 0, so there is nothing to do.");
+        var ext = kind == MediaKind.Video ? ctx.Output.VideoExtension : ctx.Output.ImageExtension;
+        if (kind == MediaKind.Image && ctx.Output.ImageFormat == ImageFormat.Jpg
+            && TorchImageUpscaler.HasAlpha((await MediaProbe.ProbeAsync(input, ct)).PixFmt))
+        {
+            ext = ".png";
+            ctx.Log("The image has transparency, so the result is saved as PNG.");
+        }
+        var output = OutputPath(input, ctx.OutputDirectory, FilmGrain.Tag(grain), ext);
+        ctx.Log($"{Path.GetFileName(input)} -> {output}");
+        ctx.Log("Film grain only: no upscaling.");
+        if (kind == MediaKind.Video) return await VideoUpscaler.RunAsync(input, output, ctx, ct);
+        ctx.Progress?.Report(new(0.1, "Adding film grain"));
+        await FilmGrain.ApplyToImageAsync(input, output, grain, ctx.TempRoot, ctx.Log, ct);
+        ctx.Progress?.Report(new(1, "Done"));
+        return output;
     }
 
     /// <summary>"folder/name_tag.ext"; adds " (2)", " (3)"... instead of overwriting an existing file.</summary>

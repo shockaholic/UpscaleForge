@@ -22,6 +22,8 @@ public sealed class OutputSettings
     public ResizeFit Fit { get; set; } = ResizeFit.Fit;
     /// <summary>Deinterlacing / inverse telecine before upscaling (videos only).</summary>
     public FieldMode Fields { get; set; } = FieldMode.Auto;
+    /// <summary>Film grain, added last (after upscaling, interpolation and the resize).</summary>
+    public GrainSettings Grain { get; set; } = new();
 
     /// <summary>FFV1 and lossless HEVC are stored in MKV; MOV is only offered for ProRes.</summary>
     public VideoContainer EffectiveContainer => VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? Container : VideoContainer.Mkv;
@@ -33,6 +35,9 @@ public sealed class OutputSettings
     /// <summary>The -f value of the ncnn engines.</summary>
     public string EngineImageFormat => ImageFormat switch { ImageFormat.Webp => "webp", ImageFormat.Jpg => "jpg", _ => "png" };
 }
+
+/// <summary>Film grain for one segment: the job's textures, the output frame rate and the segment's first output frame.</summary>
+public sealed record SegmentGrain(GrainPlates Plates, string FrameRate, long FirstFrame);
 
 public static class VideoCodecs
 {
@@ -63,30 +68,41 @@ public static class VideoCodecs
     /// <summary>
     /// Video filter + encoder options for one segment, reading the engine's RGB frames. With
     /// <paramref name="highBitDepth"/> (PyTorch's 16-bit output) the lossless RGB codecs store 10 bits per channel.
+    /// With <paramref name="grain"/> the options start with the grain textures as extra inputs, so they must come right
+    /// after the main input. <paramref name="head"/> are filters that run before everything else.
     /// </summary>
     public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src, bool highBitDepth = false,
-        ResizePlan? resize = null, int inW = 0, int inH = 0)
+        ResizePlan? resize = null, int inW = 0, int inH = 0, SegmentGrain? grain = null, string head = "", string transfer = "bt709")
     {
         var matrix = OutputMatrix(src);
         var tag = matrix == "bt2020" ? "bt2020nc" : "bt709";
         var prim = matrix == "bt2020" ? "bt2020" : "bt709";
         var sar = resize is { SquarePixels: true } ? "1" : src.SampleAspect.Replace(':', '/');
         var pre = resize?.Filter(inW, inH) is { } rf ? rf + "," : "";
+        if (head.Length > 0) pre = head + "," + pre;
         var args = new List<string>();
+        void Filters(string tail)
+        {
+            // Tags on the frames win over the encoder options below (PNG frames say sRGB, raw ones nothing), so set both.
+            tail += $",setparams=color_primaries={prim}:color_trc={transfer}";
+            if (grain is null) { args.AddRange(["-vf", pre + tail]); return; }
+            args.AddRange(FilmGrain.Inputs(grain.Plates, grain.FrameRate));
+            args.AddRange(["-filter_complex", FilmGrain.Graph(grain.Plates, pre, tail, grain.FirstFrame), "-map", "[vout]"]);
+        }
         if (IsRgb(codec))
         {
-            args.AddRange(["-vf", $"{pre}setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}"]);
+            Filters($"setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}");
             args.AddRange(codec == VideoCodec.FFV1
                 ? ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"]
                 : ["-c:v", "libx265", "-preset", "medium", "-x265-params", "lossless=1:log-level=error"]);
-            args.AddRange(["-color_primaries", prim, "-color_trc", "bt709", "-colorspace", "rgb"]);
+            args.AddRange(["-color_primaries", prim, "-color_trc", transfer, "-colorspace", "rgb"]);
         }
         else
         {
             bool hq = codec == VideoCodec.ProRes422HQ;
-            args.AddRange(["-vf", $"{pre}scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,setsar={sar},format={(hq ? "yuv422p10le" : "yuv444p10le")}"]);
+            Filters($"scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,setsar={sar},format={(hq ? "yuv422p10le" : "yuv444p10le")}");
             args.AddRange(["-c:v", "prores_ks", "-profile:v", hq ? "3" : "4", "-vendor", "apl0"]);
-            args.AddRange(["-color_primaries", prim, "-color_trc", "bt709", "-colorspace", tag, "-color_range", "tv"]);
+            args.AddRange(["-color_primaries", prim, "-color_trc", transfer, "-colorspace", tag, "-color_range", "tv"]);
         }
         return args;
     }
