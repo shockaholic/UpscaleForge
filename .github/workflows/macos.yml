@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-test:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       UPSCALEFORGE_ROOT: ${{ github.workspace }}/.uf-root
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
