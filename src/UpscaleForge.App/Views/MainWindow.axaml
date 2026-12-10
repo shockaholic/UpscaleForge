@@ -215,6 +215,10 @@
                                 ToolTip.Tip="Deinterlacing / inverse telecine before upscaling (videos only)" />
                     </Grid>
                     <TextBlock Text="{Binding FieldsHint}" Classes="dim" TextWrapping="Wrap" />
+                    <CheckBox Content="Remove rainbows (PAL DVDs made from NTSC tapes)" IsChecked="{Binding RemoveRainbows}"
+                              ToolTip.Tip="For PAL cartoon DVDs whose fine detail shimmers in false colours. Needs a deinterlacing mode or Auto." />
+                    <TextBlock Text="Cancels colours that flicker where the picture is still; moving parts are left alone. Other videos are not changed."
+                               Classes="dim" TextWrapping="Wrap" IsVisible="{Binding RemoveRainbows}" />
                     <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
                       <TextBlock Text="Denoise" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />

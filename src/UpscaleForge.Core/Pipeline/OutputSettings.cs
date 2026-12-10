@@ -22,6 +22,8 @@ public sealed class OutputSettings
     public ResizeFit Fit { get; set; } = ResizeFit.Fit;
     /// <summary>Deinterlacing / inverse telecine before upscaling (videos only).</summary>
     public FieldMode Fields { get; set; } = FieldMode.Auto;
+    /// <summary>Cancel shimmering rainbow colours before upscaling (see <see cref="RainbowFilter"/>; PAL video only).</summary>
+    public bool RemoveRainbows { get; set; }
     /// <summary>Film grain, added last (after upscaling, interpolation and the resize).</summary>
     public GrainSettings Grain { get; set; } = new();
 

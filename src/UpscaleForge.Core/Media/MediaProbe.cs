@@ -32,6 +32,8 @@ public sealed class MediaInfo
     public string ColorTransfer { get; set; } = "";
     public string ColorPrimaries { get; set; } = "";
     public string SampleAspect { get; set; } = "1:1";
+    /// <summary>Where the colour samples sit (ffprobe's chroma_location: left, center...), or empty when the stream does not say.</summary>
+    public string ChromaLocation { get; set; } = "";
     /// <summary>ffprobe's field_order: progressive, tt, bb, tb, bt, or empty when the stream does not say.</summary>
     public string FieldOrder { get; set; } = "";
     /// <summary>Container (ffprobe format_name, e.g. "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mpeg").</summary>
@@ -128,6 +130,7 @@ public static class MediaProbe
                         info.ColorSpace = Str(s, "color_space");
                         info.ColorTransfer = Str(s, "color_transfer");
                         info.ColorPrimaries = Str(s, "color_primaries");
+                        info.ChromaLocation = Str(s, "chroma_location");
                         info.FieldOrder = Str(s, "field_order");
                         if (Dbl(s, "start_time") is { } vs) info.VideoStart = vs;
                         if (Str(s, "sample_aspect_ratio") is { Length: > 0 } sar && sar != "0:1") info.SampleAspect = sar;

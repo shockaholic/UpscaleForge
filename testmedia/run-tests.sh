@@ -216,6 +216,19 @@ elif [ "$TORCH" = 1 ]; then FE="engine=PyTorch model=$TM $G"; FN="2x-DigitalFlim
 if [ -n "$FE" ]; then
   fields_test deint dvd.mpg "dvd_$FN.mkv" 1440 180 $FE            # 3 s at 29.97i -> 59.94p
   fields_test ivtc telecine.mpg "telecine_$FN.mkv" 1440 96 $FE    # 4 s at 29.97 telecined -> 23.976p
+  # Rainbow removal: the patch of false colours that reverse every 4 fields gets calm, and a resumed job gives the same frames.
+  fields_test rainbows pal.mpg "pal_$FN.mkv" 1440 150 $FE rainbows=1
+  OUTDIR="$O/fields-rainbows-off"; mkdir -p "$OUTDIR"
+  run fields_rainbows_off $C/pal.mpg $FE codec=FFV1 chunk=30
+  unset OUTDIR
+  # How alike the patch is in frames 40 and 44 (opposite colours in the source).
+  calm() {
+    "$FF" -hide_banner -i "$1" -filter_complex "[0:v]crop=128:128:1152:96,split[p][q];[p]select=eq(n\,40),setpts=0[a];[q]select=eq(n\,44),setpts=0[b];[a][b]psnr" \
+      -f null - 2>&1 | sed -n 's/.*average:\([0-9.a-z]*\).*/\1/p' | sed 's/inf/200/'
+  }
+  on=$(calm "$O/fields-rainbows/pal_$FN.mkv"); off=$(calm "$O/fields-rainbows-off/pal_$FN.mkv")
+  if awk -v a="$on" -v b="$off" 'BEGIN { exit !(a > b + 10) }'; then echo "  check ok   rainbows cancelled: $on dB, without the filter $off dB"
+  else echo "  CHECK FAILED rainbows: $on dB, without the filter $off dB"; fi
 fi
 
 # Output size: the engine scale is picked per file, FFmpeg resizes; fixed sizes get square pixels.

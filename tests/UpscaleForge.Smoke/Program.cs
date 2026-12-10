@@ -14,6 +14,7 @@ using UpscaleForge.Core.Tools;
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
 //        fields=Auto|Off|Deinterlace|DeinterlaceDouble|InverseTelecine (deinterlace / IVTC first; Auto detects)
+//        rainbows=1 (remove shimmering rainbow colours; interlaced PAL video)
 //        grain=subtle|35mm|16mm|vintage|even|<shadow>/<mid>/<highlight> gamount=100 gcolor=0 gsize=1 gonly=1 (film grain; gonly: no upscaling)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
@@ -335,6 +336,48 @@ static int SelfTest()
     Check("fields: soft telecine from the rates", ScanAnalysis.IsSoftTelecine(new MediaInfo { VideoCodec = "mpeg2video", RFrameRate = "30000/1001", Fps = 24000 / 1001.0 })
         && !ScanAnalysis.IsSoftTelecine(ntsc) && FieldProcessing.MultiplyRate("25", 2, 1) == "50");
 
+    Check("rainbows: only where 4 fields are a known number of frames",
+        RainbowFilter.StepFor(pal, palDbl) == 4 && RainbowFilter.StepFor(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null)) == 2
+        && RainbowFilter.StepFor(pal, FieldPlan.None) == 0 && RainbowFilter.StepFor(ntsc, dbl) == 0 && RainbowFilter.StepFor(ntsc, ivtc) == 0
+        && RainbowFilter.StepFor(new MediaInfo { Fps = 50 }, FieldPlan.None) == 4);
+    // 30 frames of 64x48: grey with stripes of false colour at chroma (4..7, 4..7) that reverse every 4 frames, and a coloured
+    // block (chroma 8x8, brighter than the background) that moves 2 chroma pixels per frame along the bottom.
+    const int rw = 64, rh = 48, rcw = 32, rch = 24, frames = 30;
+    var clip = new ushort[frames * (rw * rh + 2 * rcw * rch)];
+    int size = clip.Length / frames;
+    for (int f = 0; f < frames; f++)
+    {
+        var fr = clip.AsSpan(f * size, size);
+        fr[..(rw * rh)].Fill(400);
+        fr[(rw * rh)..].Fill(512);
+        for (int y = 4; y < 8; y++) for (int x = 4; x < 8; x++) fr[rw * rh + y * rcw + x] = (ushort)(512 + ((f / 4 + x / 2) % 2 == 0 ? 60 : -60));
+        for (int y = 14; y < 22; y++) for (int x = 0; x < 8; x++)
+        {
+            int cx = (x + 2 * f) % rcw;
+            fr[rw * rh + rcw * rch + y * rcw + cx] = 800;
+            for (int k = 0; k < 4; k++) fr[(2 * y + k / 2) * rw + 2 * cx + k % 2] = 700;
+        }
+    }
+    ushort[] Derainbow(int from)
+    {
+        using var input = new MemoryStream(System.Runtime.InteropServices.MemoryMarshal.AsBytes(clip.AsSpan(Math.Max(0, from - 4) * size)).ToArray());
+        using var result = new MemoryStream();
+        new RainbowFilter(rw, rh, "yuv420p10le", 4).RunAsync(input, result, Math.Min(4, from), CancellationToken.None).GetAwaiter().GetResult();
+        return System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(result.ToArray()).ToArray();
+    }
+    var clean = Derainbow(0);
+    bool calm = true, lumaKept = true, motionKept = true;
+    for (int f = 0; f < frames && clean.Length == clip.Length; f++)
+    {
+        lumaKept &= clean.AsSpan(f * size, rw * rh).SequenceEqual(clip.AsSpan(f * size, rw * rh));
+        calm &= Math.Abs(clean[f * size + rw * rh + 5 * rcw + 5] - 512) <= 1;
+        int v = f * size + rw * rh + rcw * rch + 18 * rcw;
+        for (int x = 0; x < rcw; x++) motionKept &= Math.Abs(clean[v + x] - clip[v + x]) <= 2;
+    }
+    Check("rainbows: false colour cancelled, every frame kept, brightness and moving colour untouched" + (calm && lumaKept && motionKept ? "" : $" (calm {calm}, brightness {lumaKept}, motion {motionKept})"),
+        clean.Length == clip.Length && calm && lumaKept && motionKept);
+    Check("rainbows: a resumed job gets the same frames", new[] { 1, 3, 4, 13, 29 }.All(n => Derainbow(n).AsSpan().SequenceEqual(clean.AsSpan(n * size))));
+
     Check("player: frames shrink to fit, keeping even sizes", FrameReader.FitSize(mp4, 192, 108) == (192, 108)
         && FrameReader.FitSize(mpg, 0, 0) == (720, 480) && FrameReader.FitSize(mpg, 160, 90) == (136, 90));
     Check("preview: start moves back so the section ends inside the video",
@@ -480,6 +523,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         CustomHeight = int.Parse(Get("ch", "0")),
         Fit = Enum.Parse<ResizeFit>(Get("fit", "Fit"), true),
         Fields = Enum.Parse<FieldMode>(Get("fields", "Auto"), true),
+        RemoveRainbows = Get("rainbows", "0") == "1",
     };
     if (Get("grain", "") is { Length: > 0 } look)
     {

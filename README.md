@@ -94,6 +94,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
 - **Fields** (videos): *Auto* checks each video and deinterlaces interlaced ones (to 50 / 59.94 fps) or inverse
   telecines telecined film (to 23.976 fps) before upscaling; or pick a mode yourself
   (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
+- **Remove rainbows** (PAL videos, off by default): cancels the false colours that shimmer on fine detail of PAL DVDs
+  made from NTSC tapes. See [Rainbows](#rainbows).
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Film grain** (videos and images): gives over-smooth, plastic-looking upscales a natural texture. Pick a look and an
@@ -311,16 +313,29 @@ QTGMC itself is an AviSynth / VapourSynth script and is not available; `bwdif` i
 deinterlacer. The deinterlaced or film frames go through the rest of the pipeline at their new rate, so frame
 interpolation, chunking and resume work on them as on any progressive video (resumed jobs give the same frames).
 
+### Rainbows
+
+Many 1990s cartoons were edited on NTSC composite video, where fine brightness detail leaks into the colour signal and
+shows up as shimmering false colours. On PAL DVDs converted from such a master those colours reverse every 4 fields.
+*Remove rainbows* averages each frame's colour with that of the frames 4 fields before and after it, which cancels them.
+
+- It only works where the picture is still. Moving parts keep their colours, and their rainbows.
+- Brightness is not touched, so lines stay as sharp as they were. On *The Tick* about half to two thirds of the shimmer in
+  still areas goes away.
+- It needs interlaced 25 fps video and a deinterlacing mode (or *Auto*), or video already deinterlaced to 50 fps. Other
+  videos, NTSC discs included, are upscaled without it and the log says so.
+- It runs before every engine, on the CPU, and needs no extra tools or disk space.
+
 ## Building
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.10.2 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.11.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.2 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.2 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.11.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.11.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
@@ -352,7 +367,8 @@ optionally presses *Preview*, renders each compare mode and times two seconds of
 `--upscale <file> res=1920x1080 fit=Crop` (or `res=custom cw=1000 ch=0`) sets the output size;
 `--link <url>` adds a model the way *Add from link* does.
 `--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
-makes a preview encode; `grain=35mm gamount=150` (or `grain=4/3/2 gsize=1.5 gcolor=20`) adds film grain, `gonly=1` without upscaling.
+makes a preview encode; `grain=35mm gamount=150` (or `grain=4/3/2 gsize=1.5 gcolor=20`) adds film grain, `gonly=1` without upscaling;
+`rainbows=1` removes rainbows.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
 which diffusion models are offered).
 

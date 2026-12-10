@@ -467,6 +467,7 @@ public partial class UpscaleViewModel : ObservableObject
     {
         // Read everything first: each setter writes back into _output.
         var (res, w, h, fit, fields) = (_output.Resolution, _output.CustomWidth, _output.CustomHeight, _output.Fit, _output.Fields);
+        RemoveRainbows = _output.RemoveRainbows;
         SelectedResolution = OutputResolution.Get(res);
         CustomWidth = w;
         CustomHeight = h;
@@ -481,6 +482,11 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FieldsHint))] private FieldOption? _selectedFields;
 
     partial void OnSelectedFieldsChanged(FieldOption? value) { if (value is not null) _output.Fields = value.Mode; }
+
+    /// <summary>Cancels shimmering rainbow colours after deinterlacing (PAL video).</summary>
+    [ObservableProperty] private bool _removeRainbows;
+
+    partial void OnRemoveRainbowsChanged(bool value) => _output.RemoveRainbows = value;
 
     public string FieldsHint => SelectedFields?.Mode switch
     {

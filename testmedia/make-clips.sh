@@ -52,6 +52,10 @@ Q="-hide_banner -loglevel error -y"
 "$FF" $Q -f lavfi -i "testsrc2=size=720x480:rate=24000/1001:duration=4" -f lavfi -i "sine=frequency=550:duration=4" \
   -vf "telecine=first_field=top:pattern=23,setsar=8/9" -c:v mpeg2video -flags +ildct+ilme -b:v 8M -maxrate 9M -bufsize 1835k -g 15 \
   -c:a mp2 -b:a 192k telecine.mpg
+# 3 s PAL DVD: 720x576, interlaced top field first, with a patch of false colours that reverse every 4 fields ("rainbows").
+"$FF" $Q -f lavfi -i "testsrc2=size=720x576:rate=50:duration=3" -f lavfi -i "sine=frequency=660:duration=3" -f lavfi -i "color=gray:size=96x96:rate=50:duration=3" \
+  -filter_complex "[2:v]format=yuv444p,geq=lum=128:cb='128+24*(1-2*mod(floor(X/4)+floor(N/4),2))':cr='128-24*(1-2*mod(floor(X/4)+floor(N/4),2))'[r];[0:v][r]overlay=x=560:y=32,interlace=scan=tff,setsar=16/15[v]" \
+  -map "[v]" -map 1:a -c:v mpeg2video -pix_fmt yuv420p -flags +ildct+ilme -b:v 8M -maxrate 9M -bufsize 1835k -g 12 -c:a mp2 -b:a 192k pal.mpg
 # Images: PNG with alpha, JPEG, TIFF (converted to PNG before the engine).
 "$FF" $Q -f lavfi -i "testsrc2=size=200x150" -frames:v 1 -vf format=rgba,colorchannelmixer=aa=0.6 alpha.png
 "$FF" $Q -f lavfi -i "mandelbrot=size=240x160" -frames:v 1 -q:v 2 photo.jpg
