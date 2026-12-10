@@ -5,7 +5,8 @@ namespace UpscaleForge.Core.Pipeline;
 
 /// <summary>
 /// The source as raw RGB frames at a constant rate, from a chosen frame on: one FFmpeg, or with rainbow removal
-/// FFmpeg (decode + field filter, YUV) -> <see cref="RainbowFilter"/> -> FFmpeg (to RGB).
+/// FFmpeg (decode + field filter, YUV) -> <see cref="RainbowFilter"/> -> FFmpeg (to RGB). Blended-frame removal
+/// takes the same route, keeping one of every two frames before the conversion (<see cref="BlendRemover.PickStream"/>).
 /// Disposing it stops the processes.
 /// </summary>
 public sealed class SourceDecoder : IDisposable
@@ -20,20 +21,35 @@ public sealed class SourceDecoder : IDisposable
     /// <param name="src">The source after <paramref name="fields"/>: frame numbers and the rate are the filter's output.</param>
     /// <param name="fields">Deinterlace / IVTC filter, run first on the decoder's YUV fields; null = none.</param>
     /// <param name="rainbowStep">See <see cref="RainbowFilter.StepFor"/>; 0 = no rainbow removal.</param>
-    public SourceDecoder(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, long startFrame, string pixFmt,
+    /// <param name="picks">
+    /// Blended-frame removal (see <see cref="BlendRemover"/>): <paramref name="fields"/> gives one frame per field and
+    /// the picked field of each pair is kept; <paramref name="src"/> and <paramref name="startFrame"/> count the kept frames.
+    /// </param>
+    public SourceDecoder(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, long startFrame, string pixFmt,
         Action<string> log, CancellationToken ct)
     {
         var toRgb = $"scale=in_color_matrix={VideoCodecs.SourceMatrix(src)}:flags=accurate_rnd+full_chroma_int,format={pixFmt}";
-        if (rainbowStep == 0)
+        if (rainbowStep == 0 && picks is null)
         {
             _decode = Start(DecodeSpec(ffmpeg, input, src, fields, startFrame, toRgb, pixFmt), "FFmpeg (decode)", false);
             return;
         }
         var yuv = RainbowFilter.PixelFormat(src);
-        var filter = new RainbowFilter(src.Width, src.Height, yuv, rainbowStep);
+        var filter = rainbowStep > 0 ? new RainbowFilter(src.Width, src.Height, yuv, rainbowStep) : null;
+        // With blended-frame removal the field filter gives two frames per output frame; the rainbow filter runs on those.
+        var fieldRate = src;
+        long first = startFrame;
+        if (picks is not null)
+        {
+            fieldRate = src.Copy();
+            fieldRate.FrameRate = FieldProcessing.MultiplyRate(src.FrameRate, 2, 1);
+            fieldRate.Fps = src.Fps * 2;
+            fieldRate.FrameCountEstimate = src.FrameCountEstimate * 2;
+            first = 2 * startFrame;
+        }
         // The first frame wanted needs the frames before it as well.
-        long from = Math.Max(0, startFrame - rainbowStep);
-        _decode = Start(DecodeSpec(ffmpeg, input, src, fields, from, $"scale=out_range=tv:flags=accurate_rnd+full_chroma_int,format={yuv}", yuv), "FFmpeg (decode)", false);
+        long from = Math.Max(0, first - rainbowStep);
+        _decode = Start(DecodeSpec(ffmpeg, input, fieldRate, fields, from, $"scale=out_range=tv:flags=accurate_rnd+full_chroma_int,format={yuv}", yuv), "FFmpeg (decode)", false);
         // Raw frames lose the position of the colour samples; without it they would be up to half a pixel off.
         var siting = src.ChromaLocation is "left" or "center" or "topleft" or "top" or "bottomleft" or "bottom" ? $"setparams=chroma_location={src.ChromaLocation}," : "";
         try
@@ -49,7 +65,13 @@ public sealed class SourceDecoder : IDisposable
         catch { _decode.Dispose(); throw; }
         _filter = Task.Run(async () =>
         {
-            try { await filter.RunAsync(_decode.Stdout, _convert.Stdin, startFrame - from, ct); }
+            try
+            {
+                var to = picks is null ? _convert.Stdin
+                    : new BlendRemover.PickStream(_convert.Stdin, RainbowFilter.FrameSize(src.Width, src.Height, yuv), picks, startFrame);
+                if (filter is not null) await filter.RunAsync(_decode.Stdout, to, first - from, ct);
+                else await _decode.Stdout.CopyToAsync(to, 1 << 20, ct);
+            }
             catch (IOException) { }     // one of the two died; its own exit code says why
             finally { _convert.CloseStdin(); }
         }, CancellationToken.None);

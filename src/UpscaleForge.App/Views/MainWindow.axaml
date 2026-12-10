@@ -219,6 +219,10 @@
                               ToolTip.Tip="For PAL cartoon DVDs whose fine detail shimmers in false colours. Needs a deinterlacing mode or Auto." />
                     <TextBlock Text="Cancels colours that flicker where the picture is still; moving parts are left alone. Other videos are not changed."
                                Classes="dim" TextWrapping="Wrap" IsVisible="{Binding RemoveRainbows}" />
+                    <CheckBox Content="Remove blended frames (PAL DVDs converted from NTSC)" IsChecked="{Binding RemoveBlends}"
+                              ToolTip.Tip="For PAL DVDs whose moving outlines look doubled or ghosted every other frame. Needs a deinterlacing mode or Auto." />
+                    <TextBlock Text="Keeps the clean field of each frame and drops the mixed one, at the source's own 25 fps. Scans the whole video first (about 2 minutes for a 20-minute episode). Other videos are not changed."
+                               Classes="dim" TextWrapping="Wrap" IsVisible="{Binding RemoveBlends}" />
                     <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
                       <TextBlock Text="Denoise" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />

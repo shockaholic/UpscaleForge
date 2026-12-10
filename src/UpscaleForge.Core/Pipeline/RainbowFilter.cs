@@ -30,6 +30,13 @@ public sealed class RainbowFilter
     /// <summary>YUV format the filter works on: the source's chroma resolution, in 10 bits so averages are not rounded away.</summary>
     public static string PixelFormat(MediaInfo m) => m.PixFmt.Contains("444") ? "yuv444p10le" : m.PixFmt.Contains("422") ? "yuv422p10le" : "yuv420p10le";
 
+    /// <summary>Bytes of one raw frame in <paramref name="pixelFormat"/> (one of <see cref="PixelFormat"/>'s).</summary>
+    public static int FrameSize(int width, int height, string pixelFormat)
+    {
+        var (sx, sy) = pixelFormat switch { "yuv420p10le" => (2, 2), "yuv422p10le" => (2, 1), "yuv444p10le" => (1, 1), _ => throw new ArgumentException(pixelFormat) };
+        return (width * height + 2 * ((width + sx - 1) / sx) * ((height + sy - 1) / sy)) * 2;
+    }
+
     sealed class Frame
     {
         public required byte[] Data;
@@ -50,7 +57,7 @@ public sealed class RainbowFilter
         (_w, _h, Step) = (width, height, step);
         (_sx, _sy) = pixelFormat switch { "yuv420p10le" => (2, 2), "yuv422p10le" => (2, 1), "yuv444p10le" => (1, 1), _ => throw new ArgumentException(pixelFormat) };
         (_cw, _ch) = ((width + _sx - 1) / _sx, (height + _sy - 1) / _sy);
-        FrameBytes = (width * height + 2 * _cw * _ch) * 2;
+        FrameBytes = FrameSize(width, height, pixelFormat);
         (_a, _b) = (new float[_cw * _ch], new float[_cw * _ch]);
     }
 

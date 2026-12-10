@@ -15,6 +15,7 @@ using UpscaleForge.Core.Tools;
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
 //        fields=Auto|Off|Deinterlace|DeinterlaceDouble|InverseTelecine (deinterlace / IVTC first; Auto detects)
 //        rainbows=1 (remove shimmering rainbow colours; interlaced PAL video)
+//        unblend=1 (keep the clean field of each frame of PAL video converted from NTSC; output 25 fps)
 //        grain=subtle|35mm|16mm|vintage|even|<shadow>/<mid>/<highlight> gamount=100 gcolor=0 gsize=1 gonly=1 (film grain; gonly: no upscaling)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
@@ -378,6 +379,36 @@ static int SelfTest()
         clean.Length == clip.Length && calm && lumaKept && motionKept);
     Check("rainbows: a resumed job gets the same frames", new[] { 1, 3, 4, 13, 29 }.All(n => Derainbow(n).AsSpan().SequenceEqual(clean.AsSpan(n * size))));
 
+    Check("blends: only interlaced 25 fps video that is deinterlaced here; decoded per field, output at 25 fps",
+        BlendRemover.CanUse(pal, palDbl) && BlendRemover.CanUse(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null))
+        && !BlendRemover.CanUse(pal, FieldPlan.None) && !BlendRemover.CanUse(ntsc, dbl)
+        && BlendRemover.Fields(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null)).Mode == FieldMode.DeinterlaceDouble
+        && RainbowFilter.StepFor(pal, BlendRemover.Fields(pal, palDbl)) == 4
+        && BlendRemover.Output(pal, BlendRemover.Fields(pal, palDbl)).Fps == pal.Fps);
+    // Scene 1 mixes the second field of each frame, scene 2 the first; one noisy frame must not flip the choice.
+    var mixScores = new List<float>();
+    for (int k = 0; k < 20; k++) mixScores.AddRange(k == 5 ? [0.9f, 0.8f] : [0, 0.9f]);
+    for (int k = 0; k < 20; k++) mixScores.AddRange([0.9f, 0]);
+    mixScores.Add(0.5f);
+    var chosen = BlendRemover.Choose(mixScores);
+    Check("blends: the clean field per scene, changing sides only at the cut",
+        chosen.Length == 40 && chosen.Take(20).All(p => p == 0) && chosen.Skip(20).All(p => p == 1));
+    byte[] PickFrames(byte[] picks, long firstPair, int writeSize)
+    {
+        // Frames of 3 bytes, each byte = its field number; written in pieces that do not follow the frames.
+        var fieldsIn = Enumerable.Range((int)(2 * firstPair), 8).SelectMany(i => new[] { (byte)i, (byte)i, (byte)i }).ToArray();
+        using var kept = new MemoryStream();
+        var pick = new BlendRemover.PickStream(kept, 3, picks, firstPair);
+        for (int at = 0; at < fieldsIn.Length; at += writeSize)
+            pick.WriteAsync(fieldsIn.AsMemory(at, Math.Min(writeSize, fieldsIn.Length - at))).AsTask().GetAwaiter().GetResult();
+        return kept.ToArray();
+    }
+    byte[] pairPicks = [0, 1, 1, 0, 1, 0];
+    Check("blends: one field per frame kept, also from a resume point",
+        PickFrames(pairPicks, 0, 5).SequenceEqual(new byte[] { 0, 0, 0, 3, 3, 3, 5, 5, 5, 6, 6, 6 })
+        && PickFrames(pairPicks, 2, 2).SequenceEqual(new byte[] { 5, 5, 5, 6, 6, 6, 9, 9, 9, 10, 10, 10 })
+        && PickFrames(pairPicks, 4, 7).SequenceEqual(new byte[] { 9, 9, 9, 10, 10, 10, 12, 12, 12, 14, 14, 14 }));
+
     Check("player: frames shrink to fit, keeping even sizes", FrameReader.FitSize(mp4, 192, 108) == (192, 108)
         && FrameReader.FitSize(mpg, 0, 0) == (720, 480) && FrameReader.FitSize(mpg, 160, 90) == (136, 90));
     Check("preview: start moves back so the section ends inside the video",
@@ -524,6 +555,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Fit = Enum.Parse<ResizeFit>(Get("fit", "Fit"), true),
         Fields = Enum.Parse<FieldMode>(Get("fields", "Auto"), true),
         RemoveRainbows = Get("rainbows", "0") == "1",
+        RemoveBlends = Get("unblend", "0") == "1",
     };
     if (Get("grain", "") is { Length: > 0 } look)
     {

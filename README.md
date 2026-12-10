@@ -96,6 +96,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
 - **Remove rainbows** (PAL videos, off by default): cancels the false colours that shimmer on fine detail of PAL DVDs
   made from NTSC tapes. See [Rainbows](#rainbows).
+- **Remove blended frames** (PAL videos, off by default): keeps the clean field of each frame of PAL DVDs converted from
+  NTSC by mixing fields, so moving outlines are no longer ghosted. See [Blended frames](#blended-frames).
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Film grain** (videos and images): gives over-smooth, plastic-looking upscales a natural texture. Pick a look and an
@@ -326,16 +328,34 @@ shows up as shimmering false colours. On PAL DVDs converted from such a master t
   videos, NTSC discs included, are upscaled without it and the log says so.
 - It runs before every engine, on the CPU, and needs no extra tools or disk space.
 
+### Blended frames
+
+Many PAL DVDs of NTSC shows were converted by mixing fields. In each scene one field of every frame is a clean picture
+and the other is a mix of the pictures before and after it, which shows as doubled outlines and jerky motion every other
+frame. Which field is the mixed one changes from scene to scene.
+
+*Remove blended frames* first scans the whole video (under 2 minutes for a 20-minute episode on a fast PC), scores how much every field
+looks like a mix of its neighbours, and picks one field per frame: the clean one, changing sides only where the scene
+does. The job then keeps only those fields.
+
+- The result has the source's own frame rate (25 fps), length and timing, so the audio stays in sync. Upscaling takes
+  about half as long as at 50 fps.
+- On *The Tick* about 99% of the fields it drops are mixes or copies of a field it keeps. Where both fields of a frame
+  are mixed, the lesser mix is kept.
+- With *Remove rainbows* on as well, the rainbows are removed first, on all 50 fields.
+- It needs interlaced 25 fps video and a deinterlacing mode (or *Auto*). Other videos are upscaled without it and the log
+  says so. The scan is kept with the job, so a resumed job does not scan again.
+
 ## Building
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.11.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.12.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.11.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.11.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
@@ -368,7 +388,7 @@ optionally presses *Preview*, renders each compare mode and times two seconds of
 `--link <url>` adds a model the way *Add from link* does.
 `--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
 makes a preview encode; `grain=35mm gamount=150` (or `grain=4/3/2 gsize=1.5 gcolor=20`) adds film grain, `gonly=1` without upscaling;
-`rainbows=1` removes rainbows.
+`rainbows=1` removes rainbows; `unblend=1` removes blended frames.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
 which diffusion models are offered).
 
