@@ -190,6 +190,8 @@ static int SelfTest()
                                                    && Presets.BuiltIn(46, 32).Any(p => p.Engine.Model == "7b")
                                                    && !Presets.BuiltIn(34, 24).Any(p => p.Engine.Model == "7b")
                                                    && DiffusionCatalog.SeedVr2Batch(46, "7b", 1920, 1080) == 5);
+    Check("engine: PNG save threads follow the CPU", EngineCatalog.FolderThreads(2) == "1:2:2" && EngineCatalog.FolderThreads(10) == "1:2:5"
+                                                      && EngineCatalog.FolderThreads(32) == "1:2:12");
     // Film grain: textures have the requested strength and are reproducible (a resumed job must get the same grain).
     static (double Mean, double Std) Stats(ushort[] p)
     {

@@ -93,6 +93,7 @@ public static class InterpolationCatalog
         if (s.Engine == InterpolatorKind.Rife && uhd) args.Add("-u");
         if (s.Engine == InterpolatorKind.Dain && s.TileSize >= 128) args.AddRange(["-t", s.TileSize.ToString()]);
         if (s.Gpu == "cpu" && info.SupportsCpu) args.AddRange(["-g", "-1"]);
+        else args.AddRange(["-j", EngineCatalog.FolderThreads(Environment.ProcessorCount)]);
         return new ProcessSpec { FileName = exe, Args = args, WorkingDirectory = dir };
     }
 

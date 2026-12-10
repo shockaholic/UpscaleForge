@@ -18,7 +18,7 @@ public sealed class EngineSettings
     public bool Tta { get; set; }
     /// <summary>"auto", a GPU index ("0"), or "cpu" (Real-CUGAN only).</summary>
     public string Gpu { get; set; } = "auto";
-    /// <summary>load:proc:save thread counts; empty = engine default.</summary>
+    /// <summary>load:proc:save thread counts; empty = automatic (<see cref="EngineCatalog.FolderThreads"/>).</summary>
     public string Threads { get; set; } = "";
     /// <summary>PyTorch only: half precision on the GPU when the architecture supports it (about twice as fast).</summary>
     public bool Fp16 { get; set; } = true;
@@ -256,6 +256,13 @@ public static class EngineCatalog
     }
 
     /// <summary>
+    /// load:proc:save threads for a folder of frames on the GPU. The ncnn tools' own default (1:2:2) compresses the
+    /// output PNGs on two threads, which the GPU waits for with every fast model: animevideov3 2x on DVD video ran at
+    /// 27 fps instead of 85 on an RTX 5090. The other half of the CPU is left to the decoder and the encoder.
+    /// </summary>
+    public static string FolderThreads(int cpus) => $"1:2:{Math.Clamp(cpus / 2, 2, 12)}";
+
+    /// <summary>
     /// Command line for one engine run. <paramref name="input"/> and <paramref name="output"/> are either two files
     /// or two folders (every image in the input folder is processed; output names keep the input stem).
     /// </summary>
@@ -285,6 +292,7 @@ public static class EngineCatalog
         if (s.Gpu == "cpu" && info.SupportsCpu) args.AddRange(["-g", "-1"]);
         else if (int.TryParse(s.Gpu, out var g)) args.AddRange(["-g", g.ToString()]);
         if (!string.IsNullOrWhiteSpace(s.Threads)) args.AddRange(["-j", s.Threads.Trim()]);
+        else if (s.Gpu != "cpu" && Directory.Exists(input)) args.AddRange(["-j", FolderThreads(Environment.ProcessorCount)]);
         return new ProcessSpec { FileName = exe, Args = args, WorkingDirectory = dir };
     }
 

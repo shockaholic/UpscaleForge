@@ -54,7 +54,7 @@ photo preset from 24 GB (720p → 4K: 19 GB with 768 px tiles; the preset uses 5
 about 0.7 fps at 1080p.
 
 Measured on an RTX Spark (N1X, 128 GB; Windows sees 118 GB, CUDA can allocate 102 GiB; bf16 matmul about 83 TFLOPS),
-540p → 1080p, 300 frames:
+540p → 1080p, 300 frames (before 0.10.1, which made the fast ncnn engines write their frames on more threads):
 
 | Engine | Time | fps |
 |---|---|---|
@@ -253,6 +253,8 @@ FFmpeg decode ──raw RGB in memory──▶ uncompressed PNG frames (chunk N+
   which is the resume granularity. The lossless RGB codecs store PyTorch output as 10-bit RGB.
 - The ncnn engines only read image files, so frames go through chunk folders. The three stages overlap, and at
   most two chunks of frames are on disk (about 2 GB each by default; *Chunk frames* overrides it).
+  The app has them write their PNGs on half the CPU threads (2 to 12). Their own default of 2 leaves a fast GPU waiting:
+  a 480p episode (34006 frames) through animevideov3 x2 takes 8.7 instead of 23.2 minutes on an RTX 5090 + Ryzen 9 9950X.
 - Each finished segment is recorded in `state.json` in the work folder, so a stopped, crashed or failed job
   resumes at the next chunk. The work folder is deleted after a successful mux.
 - Frame-exact: constant frame rate output at the source's rate (after deinterlacing / inverse telecine, see
@@ -309,12 +311,12 @@ interpolation, chunking and resume work on them as on any progressive video (res
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.10.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.10.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
