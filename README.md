@@ -156,15 +156,15 @@ included yet.
 
 ### Film grain
 
-| Look | What it is |
-|---|---|
-| Subtle | barely visible; takes the plastic look off skin and flat areas |
-| 35 mm film | fine grain, a little stronger in the shadows; a good start for live action |
-| 16 mm film | clearly visible, coarser, a little colour |
-| Heavy / vintage | strong and coarse, for old or low-light footage |
-| Even noise | the same fine noise at every brightness, like AddGrain |
+| Look | What it is | Best for |
+|---|---|---|
+| Subtle | barely visible; takes the plastic look off flat colours and skin | cartoons and anime |
+| 35 mm film | fine grain, a little stronger in the shadows | live action; cartoons if Subtle is too faint |
+| 16 mm film | clearly visible, coarser, a little colour | a rough film look |
+| Heavy / vintage | strong and coarse, some colour | old or low-light footage |
+| Even noise | the same fine noise at every brightness | matching Hybrid's Add Grain |
 
-*Amount* scales the strength (0-300 %). *Fine-tune* opens the values behind the look, modelled on GrainFactory3: strength
+*Amount* scales the strength (0-300 %): 100 % is the look as designed, 50 % half as strong. *Fine-tune* opens the values behind the look, modelled on GrainFactory3: strength
 and size for shadows, midtones and highlights, the brightness where they blend into each other, colour, and the seed.
 Strength is the grain's standard deviation in 8-bit levels, so the numbers are not the ones of GrainFactory3 or AddGrain.
 Size is in pixels at 1080p and grows with the output, so a look is the same at 1080p and 4K.
@@ -265,8 +265,12 @@ FFmpeg decode ──raw RGB in memory──▶ uncompressed PNG frames (chunk N+
 |---|---|---|
 | ProRes 422 HQ | 10-bit 4:2:2 | MKV or MOV |
 | ProRes 4444 | 10-bit 4:4:4 | MKV or MOV |
-| FFV1 (level 3) | RGB, lossless | MKV |
+| FFV1 (level 3) | RGB, lossless (8-bit has an unused, opaque alpha channel, because VLC 3 tints FFV1 without one green) | MKV |
 | HEVC lossless (x265) | RGB, lossless | MKV |
+
+FFV1 is meant for further encoding, not for watching: it takes a lot of CPU to decode, and players that use one thread
+for it (PotPlayer manages about 21 fps at 1440x960 on a Ryzen 9 9950X) show the picture seconds behind the sound. The
+file itself is in sync. ProRes plays fine.
 
 MKV keeps every audio, subtitle (including PGS/VobSub) and font attachment. MOV converts text subtitles to
 mov_text and leaves out bitmap subtitles; audio that MOV cannot hold is stored as 24-bit PCM.
@@ -311,12 +315,12 @@ interpolation, chunking and resume work on them as on any progressive video (res
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.10.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.10.2 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.2 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.10.2 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

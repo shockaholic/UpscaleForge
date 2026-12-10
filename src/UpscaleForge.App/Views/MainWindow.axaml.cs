@@ -53,6 +53,18 @@ public partial class MainWindow : Window, IUiServices
             await Task.Delay(tab == MainViewModel.TabModels ? 2500 : 700);
             Shot(tab.ToString());
         }
+        // The list of grain looks opens in its own window, so it is rendered separately (only with grain on).
+        vm.SelectedTab = 0;
+        GrainLookBox.IsDropDownOpen = true;
+        await Task.Delay(700);
+        if (GrainLookBox.ContainerFromIndex(0) is { } look && Avalonia.VisualTree.VisualExtensions.GetVisualRoot(look) is Avalonia.Visual list && list != this
+            && list.Bounds is { Width: >= 1, Height: >= 1 } lb)
+        {
+            using var bmp = new Avalonia.Media.Imaging.RenderTargetBitmap(new Avalonia.PixelSize((int)lb.Width, (int)lb.Height));
+            bmp.Render(list);
+            bmp.Save($"{prefix}-looks.png");
+        }
+        GrainLookBox.IsDropDownOpen = false;
         // UPSCALEFORGE_SCREENSHOT_PLAYER=<video>:<frame> also opens that file in the player at that frame and renders each
         // compare mode (with its newest preview), then plays two seconds and prints how far playback got.
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_PLAYER") is { Length: > 0 } spec)

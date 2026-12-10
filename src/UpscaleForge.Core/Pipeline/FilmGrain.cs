@@ -43,8 +43,8 @@ public sealed class GrainSettings
     public bool OnlyGrain => Enabled && Only;
 }
 
-/// <summary>A ready-made grain: strength and size for shadows, midtones and highlights.</summary>
-public sealed record GrainLook(string Id, string Label, string Description,
+/// <summary>A ready-made grain: strength and size for shadows, midtones and highlights. <paramref name="BestFor"/> is shown in the list of looks.</summary>
+public sealed record GrainLook(string Id, string Label, string BestFor, string Description,
     double ShadowStrength = 0, double MidStrength = 0, double HighlightStrength = 0,
     double ShadowSize = 1, double MidSize = 1, double HighlightSize = 1, int Color = 0)
 {
@@ -78,12 +78,17 @@ public static class FilmGrain
 
     public static IReadOnlyList<GrainLook> Looks { get; } =
     [
-        new("subtle", "Subtle", "Barely visible; just takes the plastic look off skin and flat areas.", 1.6, 1.4, 0.8),
-        new(DefaultLook, "35 mm film", "Fine film grain, a little stronger in the shadows. A good start for live action.", 2.8, 2.4, 1.4, 1.3, 1.2, 1.0),
-        new("16mm", "16 mm film", "Clearly visible, coarser grain with a little colour, like 16 mm or fast film stock.", 5, 4.2, 2.6, 1.9, 1.7, 1.4, 15),
-        new("vintage", "Heavy / vintage", "Strong, coarse grain for old or low-light footage.", 8, 7, 4.5, 2.4, 2.1, 1.8, 25),
-        new("even", "Even noise", "The same fine noise at every brightness, like AddGrain.", 2.5, 2.5, 2.5),
-        new(CustomLook, "Custom", "Your own values."),
+        new("subtle", "Subtle", "Best for cartoons and anime; barely visible",
+            "Very light, fine grain that takes the plastic look off flat colours and skin.", 1.6, 1.4, 0.8),
+        new(DefaultLook, "35 mm film", "Best for live action; light film grain",
+            "Fine film grain, a little stronger in the shadows. For cartoons if Subtle is too faint.", 2.8, 2.4, 1.4, 1.3, 1.2, 1.0),
+        new("16mm", "16 mm film", "For a rough film look; clearly visible",
+            "Coarser grain with a little colour, like 16 mm or fast film stock. Usually too much for cartoons.", 5, 4.2, 2.6, 1.9, 1.7, 1.4, 15),
+        new("vintage", "Heavy / vintage", "For old or low-light footage; strong",
+            "Strong, coarse grain with some colour. Too much for cartoons.", 8, 7, 4.5, 2.4, 2.1, 1.8, 25),
+        new("even", "Even noise", "Closest to Hybrid's Add Grain",
+            "The same fine noise at every brightness, so it shows more in bright, flat areas than the film looks.", 2.5, 2.5, 2.5),
+        new(CustomLook, "Custom", "Your own values, set under Fine-tune", "Your own values."),
     ];
 
     public static GrainLook Get(string id) => Looks.FirstOrDefault(l => l.Id == id) ?? Looks.First(l => l.Id == DefaultLook);
@@ -262,15 +267,16 @@ public static class FilmGrain
     /// <summary>
     /// The filter graph from input 0 to [vout]: <paramref name="head"/> (filters giving the final-size picture, or ""),
     /// the grain, then <paramref name="tail"/> (conversion for the encoder). <paramref name="firstFrame"/> is the output
-    /// frame number of the first frame, so every segment continues the grain of the one before.
+    /// frame number of the first frame, so every segment continues the grain of the one before. <paramref name="maxFrames"/>
+    /// ends the textures after that many frames (-1 = never): with endless ones FFmpeg never stops when input 0 turns out to be empty.
     /// </summary>
-    public static string Graph(GrainPlates p, string head, string tail, long firstFrame)
+    public static string Graph(GrainPlates p, string head, string tail, long firstFrame, int maxFrames = -1)
     {
         var s = p.Settings;
         string Offset(double phase) =>
             $"floor({Margin + 1}*mod(abs(sin((n+{firstFrame})*12.9898+{Num(phase)})*43758.5453),1))";
         string Texture(int i) =>
-            $"[{i}:v]loop=-1:1,setpts=N,crop={p.Width}:{p.Height}:'{Offset(1.3 + s.Seed % 1000)}':'{Offset(7.7 + s.Seed % 1000)}'[p{i}]";
+            $"[{i}:v]loop={maxFrames}:1,setpts=N,crop={p.Width}:{p.Height}:'{Offset(1.3 + s.Seed % 1000)}':'{Offset(7.7 + s.Seed % 1000)}'[p{i}]";
         // Weight of the next zone (0..65535) by brightness in 8-bit levels.
         string planes = p.Rgb ? "gbrp16le" : "gray16le";
         string Mask(string level) => $"lut=c0='65535*clip({level},0,1)'" + (p.Rgb ? "," + ToRgb : "");

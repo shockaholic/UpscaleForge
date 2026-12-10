@@ -197,6 +197,8 @@ public static class VideoUpscaler
     {
         var fi = new FileInfo(input);
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
+        // Segments from 0.10.1 and older have another pixel format and cannot be joined with new ones.
+        if (ctx.Output.VideoCodec == VideoCodec.FFV1) key += "|" + VideoCodecs.RgbFormat(VideoCodec.FFV1, false);
         if (fields.Filter is not null) key += "|" + fields.Filter;
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         if (ctx.Output.Grain.Enabled) key += "|" + Json.Serialize(ctx.Output.Grain);
@@ -328,7 +330,7 @@ public static class VideoUpscaler
                 var head = (trim is null ? "" : trim + ",") + $"fps={src.FrameRate}," +
                            $"scale=in_color_matrix={VideoCodecs.SourceMatrix(src)}:flags=accurate_rnd+full_chroma_int,format=gbrp16le";
                 args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, TorchImageUpscaler.IsDeep(src.PixFmt),
-                    grain: grain is null ? null : new(grain, src.FrameRate, first), head: head, transfer: src.IsHdr ? src.ColorTransfer : "bt709"));
+                    grain: grain is null ? null : new(grain, src.FrameRate, first, state.ChunkFrames), head: head, transfer: src.IsHdr ? src.ColorTransfer : "bt709"));
                 if (grain is null) args.AddRange(["-map", "0:v:0"]);
                 args.AddRange(["-fps_mode", "cfr", "-r", src.FrameRate, "-frames:v", state.ChunkFrames.ToString(CultureInfo.InvariantCulture), "-y", tmp]);
                 var spec = new ProcessSpec { FileName = ffmpeg, Args = args };
@@ -591,16 +593,22 @@ public static class VideoUpscaler
                 "-hide_banner", "-nostdin", "-loglevel", "error",
                 "-f", "concat", "-safe", "0", "-i", list,
                 "-i", input,
-                "-map", "0:v:0", "-map", "1:a?",
             };
+            // Subtitles come from the source opened a second time. Read together with the audio, FFmpeg runs ahead to
+            // the next subtitle and, when that is over 10 seconds away, writes the audio that far before its picture:
+            // players then have to buffer hundreds of MB and can lose sync.
+            bool subs = src.Subtitles.Any(s => !mov || s.IsText);
+            if (subs) a.AddRange(["-i", input]);
+            int subInput = subs ? 2 : 1;
+            a.AddRange(["-map", "0:v:0", "-map", "1:a?"]);
             if (mov)
             {
                 // MOV only carries text subtitles (as mov_text); bitmap subtitles are left out.
-                foreach (var s in src.Subtitles.Where(s => s.IsText)) a.AddRange(["-map", $"1:{s.Index}"]);
+                foreach (var s in src.Subtitles.Where(s => s.IsText)) a.AddRange(["-map", $"{subInput}:{s.Index}"]);
             }
             else
             {
-                a.AddRange(["-map", "1:s?", "-map", "1:t?"]);
+                a.AddRange(["-map", $"{subInput}:s?", "-map", "1:t?"]);
             }
             a.AddRange(["-map_chapters", "1", "-map_metadata", "1", "-c", "copy"]);
             if (transcodeAudio) a.AddRange(["-c:a", "pcm_s24le"]);

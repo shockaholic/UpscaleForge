@@ -114,7 +114,8 @@ static int SelfTest()
     Check("untagged SD is BT.601", VideoCodecs.SourceMatrix(sd) == "bt601");
     Check("SD upscale is tagged BT.709", VideoCodecs.OutputMatrix(sd) == "bt709");
     Check("ProRes HQ args", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, hd)).Contains("-profile:v 3"));
-    Check("FFV1 keeps RGB", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.FFV1, hd)).Contains("format=gbrp"));
+    Check("FFV1 keeps RGB, in a format VLC shows correctly", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.FFV1, hd)).Contains("format=bgra"));
+    Check("HEVC keeps RGB", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.HevcLossless, hd)).Contains("format=gbrp,"));
 
     var probe = MediaProbe.Parse("x.mkv", """
         {"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1080,"height":1920,"avg_frame_rate":"24000/1001",

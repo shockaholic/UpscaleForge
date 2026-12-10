@@ -37,7 +37,7 @@ public sealed class OutputSettings
 }
 
 /// <summary>Film grain for one segment: the job's textures, the output frame rate and the segment's first output frame.</summary>
-public sealed record SegmentGrain(GrainPlates Plates, string FrameRate, long FirstFrame);
+public sealed record SegmentGrain(GrainPlates Plates, string FrameRate, long FirstFrame, int MaxFrames = -1);
 
 public static class VideoCodecs
 {
@@ -52,6 +52,14 @@ public static class VideoCodecs
 
     /// <summary>True when the codec stores the engine's RGB frames as they are (no conversion to YUV).</summary>
     public static bool IsRgb(VideoCodec c) => c is VideoCodec.FFV1 or VideoCodec.HevcLossless;
+
+    /// <summary>
+    /// Pixel format of the lossless RGB codecs. 8-bit FFV1 is stored with an (opaque) fourth channel: without one it
+    /// decodes to bgr0, which VLC 3 shows with its colour channels swapped, a green tint over the whole video. The RGB
+    /// values are the same and the file grows by 2-3%. HEVC decodes to gbrp, which VLC shows correctly.
+    /// </summary>
+    public static string RgbFormat(VideoCodec codec, bool highBitDepth) =>
+        highBitDepth ? "gbrp10le" : codec == VideoCodec.FFV1 ? "bgra" : "gbrp";
 
     /// <summary>YUV matrix of the source as an FFmpeg scale-filter name. Untagged video: HD and up is BT.709, SD is BT.601.</summary>
     public static string SourceMatrix(MediaInfo m) => m.ColorSpace switch
@@ -87,11 +95,11 @@ public static class VideoCodecs
             tail += $",setparams=color_primaries={prim}:color_trc={transfer}";
             if (grain is null) { args.AddRange(["-vf", pre + tail]); return; }
             args.AddRange(FilmGrain.Inputs(grain.Plates, grain.FrameRate));
-            args.AddRange(["-filter_complex", FilmGrain.Graph(grain.Plates, pre, tail, grain.FirstFrame), "-map", "[vout]"]);
+            args.AddRange(["-filter_complex", FilmGrain.Graph(grain.Plates, pre, tail, grain.FirstFrame, grain.MaxFrames), "-map", "[vout]"]);
         }
         if (IsRgb(codec))
         {
-            Filters($"setsar={sar},format={(highBitDepth ? "gbrp10le" : "gbrp")}");
+            Filters($"setsar={sar},format={RgbFormat(codec, highBitDepth)}");
             args.AddRange(codec == VideoCodec.FFV1
                 ? ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"]
                 : ["-c:v", "libx265", "-preset", "medium", "-x265-params", "lossless=1:log-level=error"]);

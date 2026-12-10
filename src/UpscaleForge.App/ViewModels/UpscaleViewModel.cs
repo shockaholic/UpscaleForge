@@ -517,7 +517,9 @@ public partial class UpscaleViewModel : ObservableObject
     public bool ContainerEnabled => SelectedCodec.Codec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444;
     public string ContainerNote => ContainerEnabled
         ? "MKV keeps every subtitle and font attachment; MOV keeps text subtitles only."
-        : "FFV1 and lossless HEVC are written to MKV.";
+        : SelectedCodec.Codec == VideoCodec.FFV1
+            ? "Written to MKV. FFV1 is for further encoding: many players decode it too slowly, so the picture falls behind the sound. To watch the file itself, use ProRes."
+            : "Lossless HEVC is written to MKV.";
     public bool VidzInstalled => VidzBridge.IsInstalled;
     public string VidzNote => VidzBridge.IsInstalled ? "Opens each finished video in Vidz for the x265 / AV1 encode."
         : VidzBridge.NotFoundMessage;

@@ -61,10 +61,10 @@ public partial class UpscaleViewModel
         GrainChanged();
     }
 
-    public string GrainNote => !Grain.Enabled ? "Off. Gives over-smooth, plastic-looking upscales a natural texture."
-        : FilmGrain.Get(Grain.Look).Description + (Grain.Only
+    public string GrainNote => !Grain.Enabled ? "Off. Adds fine, moving noise after upscaling, so smooth, plastic-looking areas get a natural texture. It adds no detail."
+        : FilmGrain.Get(Grain.Look).Description + " Amount: 100% is the look as designed, 50% is half as strong." + (Grain.Only
             ? " Files keep their size and only get grain: for videos and images that are already upscaled."
-            : " Added last, at the output size. A preview that changes only the grain reuses the upscaled frames, so it takes seconds.");
+            : " Not sure? Make a preview with each look: one that changes only the grain reuses the upscaled frames, so it takes seconds.");
 
     void GrainChanged()
     {

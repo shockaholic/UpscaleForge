@@ -255,6 +255,9 @@ echo "film grain:"
 run grain_only           "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=30
 expect 'strips_grain-4-3-2.mkv' 256 70 0 0
 G1="$O/strips_grain-4-3-2.mkv"
+# bgr0 (FFV1 without a fourth channel) has a green tint in VLC 3.
+pf=$("$FP" -v error -select_streams v:0 -show_entries stream=pix_fmt -of default=nw=1:nk=1 "$G1" | tr -d '\r')
+[ "$pf" = bgra ] && echo "  check ok   8-bit FFV1 is bgra" || echo "  CHECK FAILED 8-bit FFV1 is '$pf' (want bgra)"
 rms_check "$O/strips.mkv" "$G1" 0 0 "in black (stays clean)"
 rms_check "$O/strips.mkv" "$G1" 64 4 "in shadows"
 rms_check "$O/strips.mkv" "$G1" 128 3 "in midtones"
@@ -266,6 +269,18 @@ unset OUTDIR
 rms_check "$G1" "$O/grain-resume/strips_grain-4-3-2.mkv" 128 0 "after a resume = without one"
 run grain_only_whole     "$O/strips.mkv" grain=4/3/2 gsize=1 gonly=1 codec=FFV1 chunk=60
 rms_check "$G1" "$O/strips_grain-4-3-2 (2).mkv" 128 0 "does not depend on segments"
+# Subtitles 35 s apart: the audio must still be stored next to its picture (FFmpeg can write it far ahead).
+printf '1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:36,000 --> 00:00:37,000\nB\n' > "$O/gap.srt"
+"$FF" -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x180:r=24:d=40 -f lavfi -i sine=d=40 -i "$O/gap.srt" -map 0 -map 1 -map 2 -c:v libx264 -preset ultrafast -c:a ac3 -c:s srt "$O/gap.mkv"
+for c in Mkv Mov; do
+  run "grain_sub_gap_$c"   "$O/gap.mkv" grain=35mm gonly=1 container=$c
+  f="$O/gap_grain-35mm.$(echo $c | tr MOKV mokv)"
+  ahead=$("$FP" -v error -show_entries packet=codec_type,pts_time -of csv=p=0 "$f" | tr -d '\r' |
+    awk -F, '$1 == "video" { v = $2 } $1 == "audio" { n++; if ($2 - v > m) m = $2 - v } END { if (n) printf "%.2f", m; else print 999 }')
+  subs=$("$FP" -v error -select_streams s -show_entries packet=size -of csv=p=0 "$f" | grep -c .)
+  if [ "$subs" -ge 2 ] && awk -v a="$ahead" 'BEGIN { exit !(a < 1.5) }'; then echo "  check ok   audio is stored at most $ahead s ahead of the picture"
+  else echo "  CHECK FAILED $f: audio stored $ahead s ahead of the picture, $subs subtitles"; fi
+done
 run grain_color_mov      $C/sd_clip.mkv grain=vintage gonly=1 container=Mov
 expect 'sd_clip_grain-vintage.mov' 320 120 1 2
 run grain_img_alpha      $C/alpha.png grain=16mm gonly=1
