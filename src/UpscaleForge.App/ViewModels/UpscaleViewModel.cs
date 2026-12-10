@@ -273,7 +273,8 @@ public partial class UpscaleViewModel : ObservableObject
 
     [ObservableProperty] private EngineInfo _selectedEngine;
     [ObservableProperty] private EngineModel? _selectedModel;
-    [ObservableProperty] private int _selectedScale;
+    /// <summary>Nullable: the list box writes null while <see cref="Scales"/> is refilled, and must be told the scale again even if it is the same.</summary>
+    [ObservableProperty] private int? _selectedScale;
     [ObservableProperty] private NoiseOption? _selectedNoise;
     [ObservableProperty] private GpuOption? _selectedGpu;
     [ObservableProperty] private int _tileSize;
@@ -315,10 +316,10 @@ public partial class UpscaleViewModel : ObservableObject
         RebuildEngineOptions();
     }
 
-    partial void OnSelectedScaleChanged(int value)
+    partial void OnSelectedScaleChanged(int? value)
     {
-        if (_syncing || value <= 0) return;
-        _engine.Scale = value;
+        if (_syncing || value is not { } scale) return;
+        _engine.Scale = scale;
         RebuildEngineOptions();
     }
 
@@ -376,7 +377,7 @@ public partial class UpscaleViewModel : ObservableObject
             SelectedModel = model;
 
             Replace(Scales, model?.Scales ?? []);
-            SelectedScale = model is null ? 0 : _engine.Scale;
+            SelectedScale = model is null ? null : _engine.Scale;
 
             Replace(NoiseOptions, (model?.NoiseFor(_engine.Scale) ?? []).Select(n => new NoiseOption(n, EngineCatalog.NoiseLabel(info.Kind, n))));
             HasNoise = NoiseOptions.Count > 0;
