@@ -16,6 +16,7 @@ using UpscaleForge.Core.Tools;
 //        fields=Auto|Off|Deinterlace|DeinterlaceDouble|InverseTelecine (deinterlace / IVTC first; Auto detects)
 //        rainbows=1 (remove shimmering rainbow colours; interlaced PAL video)
 //        unblend=1 (keep the clean field of each frame of PAL video converted from NTSC; output 25 fps)
+//        smooth=1 (join stair-stepped outlines into smooth lines before upscaling)
 //        grain=subtle|35mm|16mm|vintage|even|<shadow>/<mid>/<highlight> gamount=100 gcolor=0 gsize=1 gonly=1 (film grain; gonly: no upscaling)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
@@ -569,6 +570,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Fields = Enum.Parse<FieldMode>(Get("fields", "Auto"), true),
         RemoveRainbows = Get("rainbows", "0") == "1",
         RemoveBlends = Get("unblend", "0") == "1",
+        SmoothLines = Get("smooth", "0") == "1",
     };
     if (Get("grain", "") is { Length: > 0 } look)
     {

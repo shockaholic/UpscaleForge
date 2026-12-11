@@ -25,10 +25,11 @@ public sealed class SourceDecoder : IDisposable
     /// Blended-frame removal (see <see cref="BlendRemover"/>): <paramref name="fields"/> gives one frame per field and
     /// the picked field of each pair is kept; <paramref name="src"/> and <paramref name="startFrame"/> count the kept frames.
     /// </param>
-    public SourceDecoder(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, long startFrame, string pixFmt,
+    /// <param name="smooth">Run <see cref="LineSmoother"/> on the frames, last before the conversion to RGB.</param>
+    public SourceDecoder(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, long startFrame, string pixFmt,
         Action<string> log, CancellationToken ct)
     {
-        var toRgb = $"scale=in_color_matrix={VideoCodecs.SourceMatrix(src)}:flags=accurate_rnd+full_chroma_int,format={pixFmt}";
+        var toRgb = (smooth ? LineSmoother.Filter + "," : "") + $"scale=in_color_matrix={VideoCodecs.SourceMatrix(src)}:flags=accurate_rnd+full_chroma_int,format={pixFmt}";
         if (rainbowStep == 0 && picks is null)
         {
             _decode = Start(DecodeSpec(ffmpeg, input, src, fields, startFrame, toRgb, pixFmt), "FFmpeg (decode)", false);

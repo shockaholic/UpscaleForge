@@ -470,6 +470,7 @@ public partial class UpscaleViewModel : ObservableObject
         var (res, w, h, fit, fields) = (_output.Resolution, _output.CustomWidth, _output.CustomHeight, _output.Fit, _output.Fields);
         RemoveRainbows = _output.RemoveRainbows;
         RemoveBlends = _output.RemoveBlends;
+        SmoothLines = _output.SmoothLines;
         SelectedResolution = OutputResolution.Get(res);
         CustomWidth = w;
         CustomHeight = h;
@@ -494,6 +495,8 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private bool _removeBlends;
 
     partial void OnRemoveBlendsChanged(bool value) => _output.RemoveBlends = value;
+    [ObservableProperty] private bool _smoothLines;
+    partial void OnSmoothLinesChanged(bool value) => _output.SmoothLines = value;
 
     public string FieldsHint => SelectedFields?.Mode switch
     {

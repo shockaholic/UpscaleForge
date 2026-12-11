@@ -98,6 +98,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   made from NTSC tapes. See [Rainbows](#rainbows).
 - **Remove blended frames** (PAL videos, off by default): keeps the clean field of each frame of PAL DVDs converted from
   NTSC by mixing fields, so moving outlines are no longer ghosted. See [Blended frames](#blended-frames).
+- **Smooth jagged lines** (videos, off by default): joins stair-stepped outlines into smooth lines before upscaling, for
+  cartoons whose thin lines turn into saw teeth. See [Jagged lines](#jagged-lines).
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Film grain** (videos and images): gives over-smooth, plastic-looking upscales a natural texture. Pick a look and an
@@ -350,16 +352,26 @@ does. The job then keeps only those fields.
 - It needs interlaced 25 fps video and a deinterlacing mode (or *Auto*). Other videos are upscaled without it and the log
   says so. The scan is kept with the job, so a resumed job does not scan again.
 
+### Jagged lines
+
+Some tape-mastered cartoons (*Tales from the Cryptkeeper*, for one) store thin, shallow outlines as a short dash on each
+picture line. Every model sharpens those dashes, so the lines come out as saw teeth, and freckles and other small marks
+become little crosses. *Smooth jagged lines* rebuilds each field of the frame with FFmpeg's edge-following
+interpolation and averages the two, which joins the dashes into a line before the model sees it.
+
+- It works with every engine and model, on any video, after deinterlacing and the other clean-up options.
+- Very fine detail gets a little softer, so leave it off for videos whose lines are already smooth. Try a preview first.
+
 ## Building
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.12.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.13.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
@@ -392,7 +404,7 @@ optionally presses *Preview*, renders each compare mode and times two seconds of
 `--link <url>` adds a model the way *Add from link* does.
 `--grab <video> <frame...>` checks that the player's seeks return exactly those frames; `--upscale <file> preview=<seconds> plen=10`
 makes a preview encode; `grain=35mm gamount=150` (or `grain=4/3/2 gsize=1.5 gcolor=20`) adds film grain, `gonly=1` without upscaling;
-`rainbows=1` removes rainbows; `unblend=1` removes blended frames.
+`rainbows=1` removes rainbows; `unblend=1` removes blended frames; `smooth=1` smooths jagged lines.
 `UPSCALEFORGE_MEMORY_GB=16` makes the app and harness behave as on a Mac with that much memory (presets, tiles,
 which diffusion models are offered).
 

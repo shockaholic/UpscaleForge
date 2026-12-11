@@ -26,6 +26,8 @@ public sealed class OutputSettings
     public bool RemoveRainbows { get; set; }
     /// <summary>Keep the clean field of each frame of PAL DVDs converted from NTSC by mixing fields (see <see cref="BlendRemover"/>).</summary>
     public bool RemoveBlends { get; set; }
+    /// <summary>Join stair-stepped outlines into smooth lines before upscaling (see <see cref="LineSmoother"/>; videos only).</summary>
+    public bool SmoothLines { get; set; }
     /// <summary>Film grain, added last (after upscaling, interpolation and the resize).</summary>
     public GrainSettings Grain { get; set; } = new();
 

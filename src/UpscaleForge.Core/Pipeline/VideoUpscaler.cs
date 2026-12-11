@@ -61,6 +61,8 @@ public static class VideoUpscaler
             ctx.Log(rainbowStep > 0 ? $"Rainbow removal: on, comparing frames {rainbowStep} apart."
                 : "Rainbow removal: skipped. It only works on interlaced PAL video (25 fps) that is deinterlaced here, or that was already deinterlaced to 50 fps.");
         }
+        bool smooth = ctx.Output.SmoothLines && !direct;
+        if (smooth) ctx.Log("Smooth jagged lines: on.");
         bool upscale = !direct && interp?.SkipUpscale != true;
         int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
@@ -75,7 +77,7 @@ public static class VideoUpscaler
                 ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
                 : "Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
 
-        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx, fields, rainbowStep, unblend)));
+        var work = AppPaths.Ensure(Path.Combine(ctx.TempRoot, "video-" + JobKey(input, ctx, fields, rainbowStep, unblend, smooth)));
         byte[]? picks = null;
         if (unblend)
         {
@@ -128,8 +130,8 @@ public static class VideoUpscaler
         }
 
         if (direct) await DirectAsync(ffmpeg, input, src, state, statePath, work, grain, ctx, Report, ct);
-        else if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, state, statePath, work, grain, ctx, Report, ct);
-        else await ChunkedAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, state, statePath, work, chunksEstimate, grain, ctx, Report, ct);
+        else if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, smooth, state, statePath, work, grain, ctx, Report, ct);
+        else await ChunkedAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, smooth, state, statePath, work, chunksEstimate, grain, ctx, Report, ct);
 
         if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
         ctx.Progress?.Report(new(0.995, "Muxing audio, subtitles and chapters"));
@@ -141,7 +143,7 @@ public static class VideoUpscaler
     }
 
     /// <summary>ncnn engines: decode to PNG chunk folders, upscale each folder, encode each to a segment.</summary>
-    static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, VideoJobState state, string statePath, string work,
+    static async Task ChunkedAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, VideoJobState state, string statePath, string work,
         int chunksEstimate, GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         void Report(string stage) => report(stage, state.FramesDone);
@@ -157,7 +159,7 @@ public static class VideoUpscaler
             catch { linked.Cancel(); throw; }
         }
 
-        var decode = Guard(() => DecodeAsync(ffmpeg, input, src, fields, rainbowStep, picks, state, work, toUpscale.Writer, ctx, token));
+        var decode = Guard(() => DecodeAsync(ffmpeg, input, src, fields, rainbowStep, picks, smooth, state, work, toUpscale.Writer, ctx, token));
         var upscale = Guard(async () =>
         {
             try
@@ -214,7 +216,7 @@ public static class VideoUpscaler
     }
 
     /// <summary>Same source + same settings = same work folder, which is what makes resume work.</summary>
-    static string JobKey(string input, UpscaleContext ctx, FieldPlan fields, int rainbowStep, bool unblend)
+    static string JobKey(string input, UpscaleContext ctx, FieldPlan fields, int rainbowStep, bool unblend, bool smooth)
     {
         var fi = new FileInfo(input);
         var key = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{Json.Serialize(ctx.Engine)}|{ctx.Output.VideoCodec}|{ctx.Output.ChunkFrames}";
@@ -223,6 +225,7 @@ public static class VideoUpscaler
         if (fields.Filter is not null) key += "|" + fields.Filter;
         if (rainbowStep > 0) key += $"|rainbows{rainbowStep}";
         if (unblend) key += "|unblend";
+        if (smooth) key += "|smooth";
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         if (ctx.Output.Grain.Enabled) key += "|" + Json.Serialize(ctx.Output.Grain);
         if (ctx.Output.Resolution != OutputResolution.Model)
@@ -242,12 +245,12 @@ public static class VideoUpscaler
     static string SegmentPath(string work, int index, OutputSettings o) =>
         Path.Combine(work, $"seg-{index:D5}" + (o.VideoCodec is VideoCodec.ProRes422HQ or VideoCodec.ProRes4444 ? ".mov" : ".mkv"));
 
-    static async Task DecodeAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, VideoJobState state, string work,
+    static async Task DecodeAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, VideoJobState state, string work,
         ChannelWriter<Chunk> writer, UpscaleContext ctx, CancellationToken ct)
     {
         try
         {
-            using var dec = new SourceDecoder(ffmpeg, input, src, fields, rainbowStep, picks, (long)state.Completed * state.ChunkFrames, "rgb24", ctx.Log, ct);
+            using var dec = new SourceDecoder(ffmpeg, input, src, fields, rainbowStep, picks, smooth, (long)state.Completed * state.ChunkFrames, "rgb24", ctx.Log, ct);
             using var reg = ct.Register(dec.Kill);
             var stdout = dec.Output.Stdout;
 
@@ -361,7 +364,7 @@ public static class VideoUpscaler
     /// PyTorch: one decoder feeds one long-running worker through a pipe; the worker's output frames go straight into
     /// FFmpeg encoders, a new one (and segment file) every ChunkFrames frames. No frame touches the disk.
     /// </summary>
-    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, VideoJobState state, string statePath, string work,
+    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, VideoJobState state, string statePath, string work,
         GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
         int scale = ctx.Engine.Scale;
@@ -379,7 +382,7 @@ public static class VideoUpscaler
             {
                 if (l.StartsWith("READY") || l.StartsWith("NOTE") || l.StartsWith("WARNING")) ctx.Log(l);
             });
-            using var dec = new SourceDecoder(ffmpeg, input, src, fields, rainbowStep, picks, (long)state.Completed * state.ChunkFrames, "rgb48le", ctx.Log, ct);
+            using var dec = new SourceDecoder(ffmpeg, input, src, fields, rainbowStep, picks, smooth, (long)state.Completed * state.ChunkFrames, "rgb48le", ctx.Log, ct);
             using var reg = ct.Register(() => { dec.Kill(); wk.Kill(); enc?.Kill(); });
             var feed = PipedProcess.PumpAsync(dec.Output, wk, ct);
             report("Loading model", frames);
