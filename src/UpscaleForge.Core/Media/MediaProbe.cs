@@ -141,6 +141,11 @@ public static class MediaProbe
                         if (Rotation(s) is 90 or 270 or -90 or -270) (info.Width, info.Height) = (info.Height, info.Width);
                         if (long.TryParse(Str(s, "nb_frames"), out var nb) && nb > 0) info.FrameCountEstimate = nb;
                         if (double.TryParse(Str(s, "duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var vd)) info.Duration = vd;
+                        if (SoftTelecineFromTags(codec, info.RFrameRate, s) is { } film)
+                        {
+                            (info.FrameRate, info.Fps, info.FrameCountEstimate) = ("24000/1001", 24000 / 1001.0, film.Frames);
+                            if (info.Duration <= 0) info.Duration = film.Seconds;
+                        }
                         break;
                     case "audio":
                         info.AudioCodecs.Add(codec);
@@ -165,6 +170,28 @@ public static class MediaProbe
             info.FrameCountEstimate = (long)Math.Round(info.Duration * info.Fps);
         if (root.TryGetProperty("chapters", out var ch)) info.ChapterCount = ch.GetArrayLength();
         return info;
+    }
+
+    /// <summary>
+    /// MPEG-2 film with pulldown flags, remuxed to MKV (MakeMKV, mkvmerge): ffprobe reports 29.97 fps for both rates
+    /// because each frame keeps its repeat-field duration, but the muxer's statistics tags count the frames, which
+    /// average 23.976 per second. Null when the tags are missing or say otherwise.
+    /// </summary>
+    static (long Frames, double Seconds)? SoftTelecineFromTags(string codec, string rRate, JsonElement s)
+    {
+        if (codec is not ("mpeg2video" or "mpeg1video") || Rate(rRate) is not { } r || Math.Abs(r - 30000 / 1001.0) > 0.01
+            || !s.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object) return null;
+        string? frames = null, duration = null;
+        foreach (var t in tags.EnumerateObject())
+        {
+            // "NUMBER_OF_FRAMES-eng", "DURATION-eng" (the language suffix varies, or is missing).
+            var name = t.Name.Split('-')[0].ToUpperInvariant();
+            if (name == "NUMBER_OF_FRAMES") frames ??= t.Value.GetString();
+            else if (name == "DURATION") duration ??= t.Value.GetString();
+        }
+        if (!long.TryParse(frames, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) || n <= 0
+            || !TimeSpan.TryParse(duration?.Length > 16 ? duration[..16] : duration, CultureInfo.InvariantCulture, out var d) || d.TotalSeconds <= 0) return null;
+        return Math.Abs(n / d.TotalSeconds - 24000 / 1001.0) < 0.05 ? (n, d.TotalSeconds) : null;
     }
 
     static int Rotation(JsonElement s)

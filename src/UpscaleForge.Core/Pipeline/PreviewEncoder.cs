@@ -113,6 +113,9 @@ public static partial class PreviewEncoder
             a.AddRange(seek);
             a.AddRange(["-i", input, "-map", "0:v:0"]);
             if (trim is not null) a.AddRange(["-vf", trim]);
+            // Soft telecine: the cut keeps only the film frames at their own rate (its frames would otherwise keep their
+            // repeat-field durations and be taken for 29.97 fps video).
+            if (ScanAnalysis.IsSoftTelecine(src)) a.AddRange(["-fps_mode", "cfr", "-r", src.FrameRate]);
             a.AddRange(["-frames:v", frames.ToString(CultureInfo.InvariantCulture), "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16"]);
             if (audio)
             {

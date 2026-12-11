@@ -296,6 +296,10 @@ checked first, and the **Fields** setting decides what happens before upscaling:
 | Mixed | telecined film with interlaced video parts | inverse telecine; leftover combed frames are deinterlaced |
 | Soft telecine | DVD film stored at 23.976 with repeat-field flags | nothing: FFmpeg decodes the film frames |
 
+MKV remuxes of soft-telecined DVDs (MakeMKV, mkvmerge) report 29.97 fps, because each frame keeps the length its
+repeat-field flag gave it. The frame count and duration the muxer stores with the stream show the 23.976 film rate,
+so these are recognised as soft telecine too and upscaled at 23.976 fps, without a repeated frame in every five.
+
 Detection runs FFmpeg's `idet` filter on 400 frames at five points of the file (the whole file when it is under a
 minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Interlacing shows
 up as combing with one field order, so progressive video with fine detail that fools `idet` is not taken for
@@ -350,12 +354,12 @@ does. The job then keeps only those fields.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.12.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.12.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.12.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

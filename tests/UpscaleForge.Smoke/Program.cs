@@ -336,6 +336,19 @@ static int SelfTest()
         && FieldProcessing.Recommend(new(ScanType.Progressive, true, ""), ntsc) == FieldMode.Off);
     Check("fields: soft telecine from the rates", ScanAnalysis.IsSoftTelecine(new MediaInfo { VideoCodec = "mpeg2video", RFrameRate = "30000/1001", Fps = 24000 / 1001.0 })
         && !ScanAnalysis.IsSoftTelecine(ntsc) && FieldProcessing.MultiplyRate("25", 2, 1) == "50");
+    // A MakeMKV remux of a soft-telecined DVD (Tales from the Cryptkeeper): both rates say 29.97, the tags count film frames.
+    MediaInfo Remux(string codec, string frames, string duration) => MediaProbe.Parse("x.mkv", $$$"""
+        {"streams":[{"index":0,"codec_name":"{{{codec}}}","codec_type":"video","width":720,"height":480,"r_frame_rate":"30000/1001",
+          "avg_frame_rate":"30000/1001","tags":{"language":"eng","NUMBER_OF_FRAMES-eng":"{{{frames}}}","DURATION-eng":"{{{duration}}}"}}],
+         "format":{"format_name":"matroska,webm","duration":"1368.116000"}}
+        """);
+    var film = Remux("mpeg2video", "32808", "00:22:48.116750000");
+    var video = Remux("mpeg2video", "41003", "00:22:48.116750000");
+    var h264 = Remux("h264", "32808", "00:22:48.116750000");
+    Check("fields: soft telecine in an MKV remux, from its frame count tags",
+        film.FrameRate == "24000/1001" && film.FrameCountEstimate == 32808 && ScanAnalysis.IsSoftTelecine(film)
+        && video.FrameRate == "30000/1001" && !ScanAnalysis.IsSoftTelecine(video)
+        && h264.FrameRate == "30000/1001" && !ScanAnalysis.IsSoftTelecine(h264));
 
     Check("rainbows: only where 4 fields are a known number of frames",
         RainbowFilter.StepFor(pal, palDbl) == 4 && RainbowFilter.StepFor(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null)) == 2
