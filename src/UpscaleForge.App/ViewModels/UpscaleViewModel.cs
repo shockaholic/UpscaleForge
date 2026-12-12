@@ -182,6 +182,7 @@ public partial class UpscaleViewModel : ObservableObject
     public void AddPaths(IEnumerable<string> paths)
     {
         int added = 0;
+        var scans = new List<Task<ScanReport?>>();
         foreach (var raw in paths)
         {
             // Store full paths: the queue is saved and restored, and command-line paths may be relative.
@@ -194,33 +195,60 @@ public partial class UpscaleViewModel : ObservableObject
                 if (Items.Any(i => string.Equals(i.Path, f, StringComparison.Ordinal))) continue;
                 var item = new QueueItemViewModel(f);
                 Items.Add(item);
-                _ = ProbeAsync(item);
+                scans.Add(ProbeAsync(item));
                 added++;
             }
         }
         if (added > 0) _main.Status = $"Added {added} file(s).";
         else _main.Status = "No supported image or video files found.";
+        if (added > 0) _ = ApplyCleanupFindingsAsync(scans, ++_addBatch);
     }
 
-    static async Task ProbeAsync(QueueItemViewModel item)
+    int _addBatch;
+
+    /// <summary>
+    /// Once the files just added are scanned, ticks Remove rainbows and Remove blended frames when any of them needs it,
+    /// and unticks them when none does. Only the last batch of files added counts; picking another item in the queue
+    /// changes nothing, so an option unticked by hand stays off until files are added again.
+    /// </summary>
+    async Task ApplyCleanupFindingsAsync(List<Task<ScanReport?>> scans, int batch)
     {
-        if (ToolManager.FFprobePath() is null) { item.Info = "install FFmpeg to read"; return; }
+        var reports = await Task.WhenAll(scans);
+        if (batch != _addBatch) return;     // more files were added meanwhile; their own batch decides
+        var findings = reports.Where(r => r is not null).Select(r => r!).ToList();
+        if (findings.Count == 0) return;    // images, or nothing could be scanned
+        bool rainbows = findings.Any(r => r.Cleanup?.Rainbows == true), blends = findings.Any(r => r.Cleanup?.Blends == true);
+        if (rainbows == RemoveRainbows && blends == RemoveBlends) return;
+        RemoveRainbows = rainbows;
+        RemoveBlends = blends;
+        var on = new List<string>();
+        if (rainbows) on.Add("Remove rainbows");
+        if (blends) on.Add("Remove blended frames");
+        _main.Status = on.Count > 0 ? $"The scan found faults to clean up: {string.Join(" and ", on)} turned on."
+            : "The scan found no rainbows or blended frames: those clean-up options are off.";
+    }
+
+    /// <summary>Reads the file's details and, for videos, scans it (null when it is not a video or cannot be scanned).</summary>
+    static async Task<ScanReport?> ProbeAsync(QueueItemViewModel item)
+    {
+        if (ToolManager.FFprobePath() is null) { item.Info = "install FFmpeg to read"; return null; }
         try
         {
             var info = await Task.Run(() => MediaProbe.ProbeAsync(item.Path));
             item.Info = item.IsVideo ? info.Summary : $"{info.Width}x{info.Height}";
-            if (!item.IsVideo || info.Duration <= 0 || ToolManager.PathOf(ToolCatalog.FFmpeg) is null) return;
+            if (!item.IsVideo || info.Duration <= 0 || ToolManager.PathOf(ToolCatalog.FFmpeg) is null) return null;
             // One file at a time: a whole folder of videos should not start a dozen FFmpeg scans at once.
             await ScanGate.WaitAsync();
             try
             {
                 var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(info));
-                item.Info = $"{info.Summary} · {scan.Label}";
+                item.Info = $"{info.Summary} · {scan.Label}" + (scan.Cleanup is { Any: true } c ? " · " + c.Summary : "");
+                return scan;
             }
-            catch { }
+            catch { return null; }
             finally { ScanGate.Release(); }
         }
-        catch { item.Info = "unreadable"; }
+        catch { item.Info = "unreadable"; return null; }
     }
 
     static readonly SemaphoreSlim ScanGate = new(1);

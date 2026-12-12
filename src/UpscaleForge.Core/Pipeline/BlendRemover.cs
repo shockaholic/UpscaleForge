@@ -123,7 +123,7 @@ public static class BlendRemover
     }
 
     /// <summary>The mix score of one field against the fields before and after it.</summary>
-    sealed class MixScorer(int w, int h)
+    internal sealed class MixScorer(int w, int h)
     {
         readonly float[] _diff = new float[w * h], _blur = new float[w * h];
         readonly double[] _sums = new double[w];
@@ -132,7 +132,10 @@ public static class BlendRemover
         /// 0 = a picture of its own, 1 = a mix of <paramref name="p"/> and <paramref name="n"/>. Only the parts where the
         /// neighbours differ count, so a still picture scores 0.
         /// </summary>
-        public float Score(float[] p, float[] f, float[] n)
+        public float Score(float[] p, float[] f, float[] n) => TryScore(p, f, n) ?? 0;
+
+        /// <summary>Like <see cref="Score"/>, but null when too little moves between the neighbours to judge.</summary>
+        public float? TryScore(float[] p, float[] f, float[] n)
         {
             int len = w * h;
             for (int i = 0; i < len; i++) _diff[i] = MathF.Abs(p[i] - n[i]);
@@ -147,7 +150,7 @@ public static class BlendRemover
                 dd += d * d;
                 dt += d * t;
             }
-            if (moving < 0.002 * len) return 0;
+            if (moving < 0.002 * len) return null;
             // f = share * p + (1 - share) * n, as near as possible; then what that mix does not explain.
             double share = dt / (dd + 1e-6), rest = 0, toP = 0, toN = 0;
             for (int i = 0; i < len; i++)

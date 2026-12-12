@@ -102,7 +102,8 @@ public static class MediaProbe
             Args = ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", path],
         }, ct, 60_000);
         if (!r.Success) throw new InvalidOperationException("ffprobe could not read the file:\n" + r.Output.Trim());
-        var json = r.Output[r.Output.IndexOf('{')..];
+        // stdout (the JSON) comes first; decoder warnings some DVDs cause ("ignoring pic cod ext") follow it.
+        var json = r.Output[r.Output.IndexOf('{')..(r.Output.LastIndexOf('}') + 1)];
         return Parse(path, json);
     }
 

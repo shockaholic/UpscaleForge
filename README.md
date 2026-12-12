@@ -94,12 +94,13 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
 - **Fields** (videos): *Auto* checks each video and deinterlaces interlaced ones (to 50 / 59.94 fps) or inverse
   telecines telecined film (to 23.976 fps) before upscaling; or pick a mode yourself
   (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
-- **Remove rainbows** (PAL videos, off by default): cancels the false colours that shimmer on fine detail of PAL DVDs
+- **Remove rainbows** (PAL videos, set by the scan): cancels the false colours that shimmer on fine detail of PAL DVDs
   made from NTSC tapes. See [Rainbows](#rainbows).
-- **Remove blended frames** (PAL videos, off by default): keeps the clean field of each frame of PAL DVDs converted from
+- **Remove blended frames** (PAL videos, set by the scan): keeps the clean field of each frame of PAL DVDs converted from
   NTSC by mixing fields, so moving outlines are no longer ghosted. See [Blended frames](#blended-frames).
 - **Smooth jagged lines** (videos, off by default): joins stair-stepped outlines into smooth lines before upscaling, for
   cartoons whose thin lines turn into saw teeth. See [Jagged lines](#jagged-lines).
+  The scan cannot tell these lines from fine detail, so this one is always your choice.
 - **Clean up only** (videos, off by default): runs the field handling and the clean-up options above without upscaling,
   at the source's own size, to finish the video in another upscaler. See [Clean up only](#clean-up-only).
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
@@ -326,6 +327,24 @@ QTGMC itself is an AviSynth / VapourSynth script and is not available; `bwdif` i
 deinterlacer. The deinterlaced or film frames go through the rest of the pipeline at their new rate, so frame
 interpolation, chunking and resume work on them as on any progressive video (resumed jobs give the same frames).
 
+### Clean-up check
+
+When you add files, the scan that finds interlacing also checks 25 and 50 fps videos for rainbows and blended frames,
+on the same five sections (it adds 10-30 seconds per file, once: the result is kept). When it finishes, *Remove rainbows*
+and *Remove blended frames* are ticked if any of the files just added needs them, and unticked if none does. The queue
+and the player show what was found.
+
+- Only adding files changes the two options. Selecting another file in the queue does not, so an option you untick
+  stays off until you add files again.
+- Rainbows: in still parts of the picture, a colour that turns the other way 4 fields later and is back after 8. *The
+  Tick* scores 0.4-2.7 per 1000 still pixels, a native PAL drama 0.07; the limit is 0.35. A false alarm costs little,
+  since the filter only evens out still colour.
+- Blended frames: the same score the filter uses, on the sampled sections. *The Tick* shows a mixed field in 14-65% of
+  moving frames; native PAL and NTSC video, soft and dim live action included, 0%. The limit is 5%.
+- NTSC videos are never ticked: both filters only work on PAL.
+- *Smooth jagged lines* is not checked: no measure tried told the stair-stepped lines of *Tales from the Cryptkeeper*
+  apart from the crisp lines of other cartoons, so it stays your choice.
+
 ### Rainbows
 
 Many 1990s cartoons were edited on NTSC composite video, where fine brightness detail leaks into the colour signal and
@@ -383,12 +402,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.14.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.15.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.14.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.14.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

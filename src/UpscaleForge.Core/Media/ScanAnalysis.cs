@@ -12,6 +12,9 @@ public enum ScanType { Unknown, Progressive, Interlaced, Telecined, SoftTelecine
 /// <summary>The result of <see cref="ScanAnalysis.AnalyzeAsync"/>.</summary>
 public sealed record ScanReport(ScanType Type, bool TopFieldFirst, string Detail)
 {
+    /// <summary>Rainbows and blended fields, for 25 and 50 fps video (null when not checked).</summary>
+    public CleanupFindings? Cleanup { get; init; }
+
     string Order => TopFieldFirst ? "top field first" : "bottom field first";
 
     public string Label => Type switch
@@ -62,7 +65,7 @@ public static class ScanAnalysis
     enum Section { Static, Progressive, Interlaced, Telecined }
 
     const int SectionFrames = 400;
-    const int Version = 2;
+    const int Version = 3;
     /// <summary>Size of each field in the cadence check (whole field, averaged down: grain mostly cancels out).</summary>
     public const int CadenceW = 180, CadenceH = 120;
 
@@ -72,15 +75,22 @@ public static class ScanAnalysis
         public ScanType Type { get; set; }
         public bool TopFieldFirst { get; set; }
         public string Detail { get; set; } = "";
+        public double? RainbowShare { get; set; }
+        public double? BlendShare { get; set; }
     }
 
     public static async Task<ScanReport> AnalyzeAsync(MediaInfo m, CancellationToken ct = default)
     {
         var cache = CachePath(m.Path);
-        if (cache is not null && Json.Load<Cached>(cache) is { Version: Version } c) return new(c.Type, c.TopFieldFirst, c.Detail);
+        if (cache is not null && Json.Load<Cached>(cache) is { Version: Version } c)
+            return new(c.Type, c.TopFieldFirst, c.Detail) { Cleanup = c.RainbowShare is { } r ? new(r, c.BlendShare ?? 0) : null };
         var report = await RunAsync(m, ct);
         if (cache is not null)
-            try { Json.Save(cache, new Cached { Version = Version, Type = report.Type, TopFieldFirst = report.TopFieldFirst, Detail = report.Detail }); }
+            try
+            {
+                Json.Save(cache, new Cached { Version = Version, Type = report.Type, TopFieldFirst = report.TopFieldFirst, Detail = report.Detail,
+                    RainbowShare = report.Cleanup?.RainbowShare, BlendShare = report.Cleanup?.BlendShare });
+            }
             catch { }
         return report;
     }
@@ -105,7 +115,8 @@ public static class ScanAnalysis
             sections.Add(samples);
             cadence.Add(ntscRate && FilmCadence(await ReadFieldsAsync(ffmpeg, m.Path, start, ct)));
         }
-        return Classify(sections, m.FieldOrder, cadence);
+        var report = Classify(sections, m.FieldOrder, cadence);
+        return CleanupScan.Applies(m, report) ? report with { Cleanup = await CleanupScan.RunAsync(ffmpeg, m, report, ct) } : report;
     }
 
     /// <summary>The section's fields, one after the other, as <see cref="CadenceW"/> x <see cref="CadenceH"/> grey bytes.</summary>

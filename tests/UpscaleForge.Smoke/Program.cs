@@ -77,7 +77,7 @@ if (args.Length > 1 && args[0] == "--scan")
     {
         var m = await MediaProbe.ProbeAsync(f);
         var r = await ScanAnalysis.AnalyzeAsync(m);
-        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}");
+        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}" + (r.Cleanup is { } c ? $" | CLEANUP rainbows={c.Rainbows} ({c.RainbowShare * 1000:0.00}/1000) blends={c.Blends} ({c.BlendShare:P1})" : ""));
     }
     return 0;
 }
@@ -338,6 +338,25 @@ static int SelfTest()
         && !ScanAnalysis.FilmCadence(Fields(25, (i, p) => i % 5 == 1))             // too few windows to tell
         && ScanAnalysis.Classify([Frames("T", 400)], "tt", [true]).Type == ScanType.Telecined
         && ScanAnalysis.Classify([Frames("T", 400), Frames("T", 400)], "tt", [true, false]).Type == ScanType.Mixed);
+    double RainbowShare(Func<int, float> colour)
+    {
+        const int w = 64, h = 64;
+        var counter = new RainbowCounter(w, h);
+        var luma = new float[w * h];
+        for (int i = 0; i < luma.Length; i++) luma[i] = 60 + (i * 37 % 101);     // a still, detailed picture
+        for (int f = 0; f < 60; f++)
+        {
+            var u = new float[w * h];
+            Array.Fill(u, 128 + colour(f));
+            counter.Add(luma, u, (float[])u.Clone());
+        }
+        return counter.Share;
+    }
+    Check("clean-up scan: colour that reverses every 4 fields is a rainbow; steady or slowly changing colour is not",
+        RainbowShare(f => f % 8 < 4 ? 6 : -6) > 0.9
+        && RainbowShare(f => 0) == 0
+        && RainbowShare(f => f * 0.5f) == 0
+        && new CleanupFindings(0.001, 0).Rainbows && !new CleanupFindings(0.0001, 0.01).Any && new CleanupFindings(0, 0.2).Blends);
     var ntsc = new MediaInfo { Path = "a.mpg", Width = 720, Height = 480, FrameRate = "30000/1001", Fps = 30000 / 1001.0, Duration = 10, FrameCountEstimate = 300, FieldOrder = "tt", VideoCodec = "mpeg2video" };
     var pal = new MediaInfo { Path = "b.mpg", Width = 720, Height = 576, FrameRate = "25/1", Fps = 25, Duration = 10, FrameCountEstimate = 250, FieldOrder = "bb" };
     var dbl = FieldProcessing.Plan(FieldMode.DeinterlaceDouble, ntsc, null);
