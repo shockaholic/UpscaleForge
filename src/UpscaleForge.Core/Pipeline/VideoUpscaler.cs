@@ -42,7 +42,9 @@ public static class VideoUpscaler
         if (probed.Width <= 0 || probed.Height <= 0) throw new InvalidOperationException("No video stream found.");
         var interp = ctx.Interpolation is { Enabled: true } i ? i : null;
         // Grain only: the source's own frames go straight to the encoder, at their own size and rate.
-        bool direct = ctx.Output.Grain.OnlyGrain && interp is null;
+        bool direct = ctx.Output.Grain.OnlyGrain && interp is null && !ctx.Output.CleanupOnly;
+        // Clean up only: the decoder's cleaned-up frames go straight to the encoder, at the source's size.
+        bool cleanup = ctx.Output.CleanupOnly && interp is null;
         var fields = direct ? FieldPlan.None : ctx.Fields ?? await FieldProcessing.ResolveAsync(ctx.Output.Fields, probed, ctx.Log, ct);
         bool unblend = false;
         if (ctx.Output.RemoveBlends && !direct)
@@ -63,16 +65,16 @@ public static class VideoUpscaler
         }
         bool smooth = ctx.Output.SmoothLines && !direct;
         if (smooth) ctx.Log("Smooth jagged lines: on.");
-        bool upscale = !direct && interp?.SkipUpscale != true;
+        bool upscale = !direct && !cleanup && interp?.SkipUpscale != true;
         int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
-        var resize = direct ? null : OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect);
+        var resize = direct || cleanup ? null : OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect);
         var resized = resize is not null && resize.Filter(outW, outH) is not null ? $" -> resized to {resize.Describe}" : "";
         ctx.Log($"Source: {src.Summary}, {src.VideoCodec} {src.PixFmt} -> {outW}x{outH}{resized} {VideoCodecs.Label(ctx.Output.VideoCodec)}" +
                 (interp is null ? "" : $", {InterpolationCatalog.Get(interp.Engine).Name} {interp.Model} {interp.Multiplier}x frame rate " +
                                        $"({src.Fps:0.###} -> {src.Fps * interp.Multiplier:0.###} fps)"));
         bool torch = upscale && ctx.Engine.Engine == EngineKind.PyTorch;
-        if (src.IsHdr && !direct)
+        if (src.IsHdr && upscale)
             ctx.Log(torch
                 ? "Warning: the source is HDR. The models expect SDR, so the PQ/HLG values are upscaled as they are and the result is tagged BT.709/2020 SDR."
                 : "Warning: the source is HDR. The ncnn engines work on 8-bit SDR RGB, so the result is tone-unmapped SDR-range video tagged BT.709/2020.");
@@ -89,7 +91,7 @@ public static class VideoUpscaler
         {
             Source = input,
             ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
-                : torch || direct ? StreamChunkFrames(src.Fps)
+                : torch || direct || cleanup ? StreamChunkFrames(src.Fps)
                 : upscale && DiffusionCatalog.IsDiffusion(ctx.Engine.Engine) ? DiffusionCatalog.ChunkFrames(ctx.Engine.Engine,
                     DiffusionCatalog.SeedVr2Batch(Hardware.SystemHardware.MemoryGB, ctx.Engine.Model, outW, outH))
                 : AutoChunkFrames(outW, outH),
@@ -104,7 +106,7 @@ public static class VideoUpscaler
         long total = Math.Max(1, src.FrameCountEstimate);
         int chunksEstimate = (int)Math.Ceiling(total / (double)state.ChunkFrames);
         if (state.Completed > 0) ctx.Log($"Resuming after chunk {state.Completed} of about {chunksEstimate} ({state.FramesDone} frames already done).");
-        ctx.Log(torch || direct
+        ctx.Log(torch || direct || cleanup
             ? $"Streaming in memory; a resume point every {state.ChunkFrames} frames (about {chunksEstimate} segments). Work folder: {work}"
             : $"Chunks of {state.ChunkFrames} frames, about {chunksEstimate} chunks. Work folder: {work}");
         if (torch && interp is not null) ctx.Log("Interpolation needs image files, so PyTorch output goes through chunk folders.");
@@ -130,7 +132,8 @@ public static class VideoUpscaler
         }
 
         if (direct) await DirectAsync(ffmpeg, input, src, state, statePath, work, grain, ctx, Report, ct);
-        else if (torch && interp is null) await StreamAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, smooth, state, statePath, work, grain, ctx, Report, ct);
+        else if ((torch || cleanup) && interp is null)
+            await StreamAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, smooth, upscale, state, statePath, work, grain, ctx, Report, ct);
         else await ChunkedAsync(ffmpeg, input, src, fields.Filter, rainbowStep, picks, smooth, state, statePath, work, chunksEstimate, grain, ctx, Report, ct);
 
         if (state.Completed == 0) throw new InvalidOperationException("FFmpeg decoded no frames from the source.");
@@ -226,6 +229,7 @@ public static class VideoUpscaler
         if (rainbowStep > 0) key += $"|rainbows{rainbowStep}";
         if (unblend) key += "|unblend";
         if (smooth) key += "|smooth";
+        if (ctx.Output.CleanupOnly) key += "|cleanup";
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         if (ctx.Output.Grain.Enabled) key += "|" + Json.Serialize(ctx.Output.Grain);
         if (ctx.Output.Resolution != OutputResolution.Model)
@@ -364,13 +368,18 @@ public static class VideoUpscaler
     /// PyTorch: one decoder feeds one long-running worker through a pipe; the worker's output frames go straight into
     /// FFmpeg encoders, a new one (and segment file) every ChunkFrames frames. No frame touches the disk.
     /// </summary>
-    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, VideoJobState state, string statePath, string work,
-        GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
+    /// <summary>
+    /// Decoder -> PyTorch worker -> encoder, all piped in memory. Without <paramref name="upscale"/> (clean up only) the
+    /// decoder's frames go straight to the encoder at the source's size.
+    /// </summary>
+    static async Task StreamAsync(string ffmpeg, string input, MediaInfo src, string? fields, int rainbowStep, byte[]? picks, bool smooth, bool upscale,
+        VideoJobState state, string statePath, string work, GrainPlates? grain, UpscaleContext ctx, Action<string, long> report, CancellationToken ct)
     {
-        int scale = ctx.Engine.Scale;
+        int scale = upscale ? ctx.Engine.Scale : 1;
         int outW = src.Width * scale, outH = src.Height * scale;
-        var wkSpec = TorchWorker.StreamSpec(ctx.Engine, src.Width, src.Height);
-        ctx.Log(wkSpec.CommandLine);
+        var wkSpec = upscale ? TorchWorker.StreamSpec(ctx.Engine, src.Width, src.Height) : null;
+        if (wkSpec is not null) ctx.Log(wkSpec.CommandLine);
+        string stage = upscale ? "Upscaling" : "Cleaning up";
 
         PipedProcess? enc = null;
         string? encTmp = null;
@@ -378,14 +387,15 @@ public static class VideoUpscaler
         long frames = state.FramesDone;
         try
         {
-            using var wk = PipedProcess.Start(wkSpec, "PyTorch worker", onLine: l =>
+            using var wk = wkSpec is null ? null : PipedProcess.Start(wkSpec, "PyTorch worker", onLine: l =>
             {
                 if (l.StartsWith("READY") || l.StartsWith("NOTE") || l.StartsWith("WARNING")) ctx.Log(l);
             });
             using var dec = new SourceDecoder(ffmpeg, input, src, fields, rainbowStep, picks, smooth, (long)state.Completed * state.ChunkFrames, "rgb48le", ctx.Log, ct);
-            using var reg = ct.Register(() => { dec.Kill(); wk.Kill(); enc?.Kill(); });
-            var feed = PipedProcess.PumpAsync(dec.Output, wk, ct);
-            report("Loading model", frames);
+            using var reg = ct.Register(() => { dec.Kill(); wk?.Kill(); enc?.Kill(); });
+            var feed = wk is null ? Task.CompletedTask : PipedProcess.PumpAsync(dec.Output, wk, ct);
+            var frameSource = wk?.Stdout ?? dec.Output.Stdout;
+            report(upscale ? "Loading model" : stage, frames);
 
             var frame = new byte[(long)outW * outH * 6 > int.MaxValue
                 ? throw new InvalidOperationException($"{outW}x{outH} is too large for one frame buffer.") : outW * outH * 6];
@@ -406,7 +416,7 @@ public static class VideoUpscaler
 
             while (true)
             {
-                int read = await ReadFrameAsync(wk.Stdout, frame, ct);
+                int read = await ReadFrameAsync(frameSource, frame, ct);
                 if (read < frame.Length) break;
                 if (enc is null)
                 {
@@ -418,7 +428,7 @@ public static class VideoUpscaler
                         "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", $"{outW}x{outH}", "-framerate", src.FrameRate, "-i", "pipe:0",
                     };
                     args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true,
-                        OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect), outW, outH,
+                        upscale ? OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect) : null, outW, outH,
                         grain is null ? null : new(grain, src.FrameRate, (long)index * state.ChunkFrames)));
                     args.AddRange(["-y", encTmp]);
                     var encSpec = new ProcessSpec { FileName = ffmpeg, Args = args };
@@ -429,17 +439,17 @@ public static class VideoUpscaler
                 catch (IOException) { await enc.WaitAsync(ctx.Log); throw; }
                 inSeg++;
                 frames++;
-                if (frames % 5 == 0 || inSeg == 1) report("Upscaling", frames);
+                if (frames % 5 == 0 || inSeg == 1) report(stage, frames);
                 if (inSeg == state.ChunkFrames) await FinishSegment();
             }
 
             // The worker's output ended: only a clean exit of decoder and worker makes the last short segment valid.
             await feed;
             ct.ThrowIfCancellationRequested();
-            await wk.WaitAsync(ctx.Log);
+            if (wk is not null) await wk.WaitAsync(ctx.Log);
             await dec.WaitAsync(ctx.Log);
             if (enc is not null) await FinishSegment();
-            report("Upscaling", frames);
+            report(stage, frames);
         }
         catch when (ct.IsCancellationRequested)
         {

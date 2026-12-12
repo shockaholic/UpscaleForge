@@ -171,6 +171,11 @@
                 <Border Classes="card" IsEnabled="{Binding UpscaleControlsEnabled}">
                   <StackPanel Spacing="8">
                     <TextBlock Text="ENGINE" Classes="h" />
+                    <CheckBox Content="Clean up only (no upscaling)" IsChecked="{Binding CleanupOnly}"
+                              ToolTip.Tip="Videos: deinterlacing / inverse telecine and the clean-up options below, without upscaling. For finishing in another upscaler." />
+                    <TextBlock Text="Writes the cleaned-up video at the source's own size and pixel aspect (720x480 DVDs stay 720x480), for upscaling in another app such as Topaz Video AI. The engine and output size are not used."
+                               Classes="dim" TextWrapping="Wrap" IsVisible="{Binding CleanupOnly}" />
+                    <StackPanel Spacing="8" IsEnabled="{Binding !CleanupOnly}">
                     <Grid ColumnDefinitions="110,*">
                       <TextBlock Text="Engine" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding Engines}" SelectedItem="{Binding SelectedEngine}" />
@@ -209,6 +214,7 @@
                     </Grid>
                     <TextBlock Text="{Binding ResolutionHint}" Classes="dim" TextWrapping="Wrap"
                                IsVisible="{Binding HasOutputSize}" />
+                    </StackPanel>
                     <Grid ColumnDefinitions="110,*">
                       <TextBlock Text="Fields" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding FieldOptions}" SelectedItem="{Binding SelectedFields}"
@@ -227,6 +233,7 @@
                               ToolTip.Tip="For cartoons whose thin outlines turn into saw teeth when upscaled (e.g. Tales from the Cryptkeeper). Works with any model." />
                     <TextBlock Text="Joins stair-stepped outlines into smooth lines before upscaling. Very fine detail gets a little softer, so leave it off for videos without jagged lines."
                                Classes="dim" TextWrapping="Wrap" IsVisible="{Binding SmoothLines}" />
+                    <StackPanel Spacing="8" IsEnabled="{Binding !CleanupOnly}">
                     <Grid ColumnDefinitions="110,*" IsVisible="{Binding HasNoise}">
                       <TextBlock Text="Denoise" Classes="label" />
                       <ComboBox Grid.Column="1" ItemsSource="{Binding NoiseOptions}" SelectedItem="{Binding SelectedNoise}" />
@@ -247,6 +254,7 @@
                     </Grid>
                     <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" IsVisible="{Binding IsNcnn}" />
                     <CheckBox Content="Half precision (fp16, about 2x faster; ignored by models that need fp32)" IsChecked="{Binding Fp16}" IsVisible="{Binding IsTorch}" />
+                    </StackPanel>
                   </StackPanel>
                 </Border>
 

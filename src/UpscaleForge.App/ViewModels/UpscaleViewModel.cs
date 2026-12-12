@@ -406,7 +406,7 @@ public partial class UpscaleViewModel : ObservableObject
             EngineBlocked = true;
             return;
         }
-        if (interp is { Enabled: true, SkipUpscale: true } || _output.Grain.OnlyGrain) { EngineWarning = ""; EngineBlocked = false; return; }
+        if (interp is { Enabled: true, SkipUpscale: true } || _output.Grain.OnlyGrain || _output.CleanupOnly) { EngineWarning = ""; EngineBlocked = false; return; }
         var info = EngineCatalog.Get(_engine.Engine);
         if (info.IsDiffusion)
         {
@@ -471,6 +471,7 @@ public partial class UpscaleViewModel : ObservableObject
         RemoveRainbows = _output.RemoveRainbows;
         RemoveBlends = _output.RemoveBlends;
         SmoothLines = _output.SmoothLines;
+        CleanupOnly = _output.CleanupOnly;
         SelectedResolution = OutputResolution.Get(res);
         CustomWidth = w;
         CustomHeight = h;
@@ -497,6 +498,10 @@ public partial class UpscaleViewModel : ObservableObject
     partial void OnRemoveBlendsChanged(bool value) => _output.RemoveBlends = value;
     [ObservableProperty] private bool _smoothLines;
     partial void OnSmoothLinesChanged(bool value) => _output.SmoothLines = value;
+
+    /// <summary>Videos: only deinterlacing / inverse telecine and the clean-up options run, at the source's size.</summary>
+    [ObservableProperty] private bool _cleanupOnly;
+    partial void OnCleanupOnlyChanged(bool value) { _output.CleanupOnly = value; RefreshEngineWarning(); }
 
     public string FieldsHint => SelectedFields?.Mode switch
     {

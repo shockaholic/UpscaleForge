@@ -17,6 +17,7 @@ using UpscaleForge.Core.Tools;
 //        rainbows=1 (remove shimmering rainbow colours; interlaced PAL video)
 //        unblend=1 (keep the clean field of each frame of PAL video converted from NTSC; output 25 fps)
 //        smooth=1 (join stair-stepped outlines into smooth lines before upscaling)
+//        cleanup=1 (only the field handling and clean-up options, no upscaling: source size, for another upscaler)
 //        grain=subtle|35mm|16mm|vintage|even|<shadow>/<mid>/<highlight> gamount=100 gcolor=0 gsize=1 gonly=1 (film grain; gonly: no upscaling)
 //        stopafter=<seconds>  cancels the job after that long; stopat=<0..1> cancels once that much is done (resume test)
 //        preview=<seconds> plen=10  makes a preview encode of plen seconds from that point instead (prints DONE <file>)
@@ -177,10 +178,12 @@ static int SelfTest()
     Check("presets: DRCT-L only from 64 GB", !Presets.BuiltIn(32).Any(p => p.Name.Contains("DRCT"))
                                              && Presets.BuiltIn(128).Any(p => p.Name.Contains("DRCT")));
     var ps = new AppSettings();
+    ps.Output.CleanupOnly = true;
     var engineRef = ps.Engine;
     Presets.Apply(Presets.BuiltIn(32).First(p => p.Interpolation.Enabled && !p.Interpolation.SkipUpscale), ps);
     Check("presets: apply keeps the bound objects", ReferenceEquals(engineRef, ps.Engine) && ps.Engine.Engine == EngineKind.RealCugan
-                                                    && ps.Interpolation.Enabled && ps.Interpolation.Multiplier == 2);
+                                                    && ps.Interpolation.Enabled && ps.Interpolation.Multiplier == 2
+                                                    && !ps.Output.CleanupOnly);   // a preset picks an engine, so it has to run
 
     // Step 4: diffusion engines.
     Check("diffusion: SeedVR2 batch is 4n+1 and fits memory",
@@ -595,6 +598,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         RemoveRainbows = Get("rainbows", "0") == "1",
         RemoveBlends = Get("unblend", "0") == "1",
         SmoothLines = Get("smooth", "0") == "1",
+        CleanupOnly = Get("cleanup", "0") == "1",
     };
     if (Get("grain", "") is { Length: > 0 } look)
     {

@@ -178,6 +178,7 @@ public static partial class PreviewEncoder
     {
         var output = Json.Clone(ctx.Output);
         output.Grain.Only = true;
+        output.CleanupOnly = false;   // the preview is already cleaned up
         var old = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(preview)}_{FilmGrain.Tag(output.Grain)}{output.VideoExtension}");
         if (File.Exists(old)) File.Delete(old);
         var inner = ctx.Progress;

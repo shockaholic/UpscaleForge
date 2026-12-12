@@ -35,7 +35,14 @@ public static class Upscaler
         var interp = kind == MediaKind.Video && ctx.Interpolation is { Enabled: true } ip ? ip : null;
         var grain = ctx.Output.Grain;
         var grainTag = grain.HasEffect ? "_" + FilmGrain.Tag(grain) : "";
-        if (grain.OnlyGrain)
+        if (ctx.Output.CleanupOnly)
+        {
+            if (kind != MediaKind.Video) throw new NotSupportedException("Clean up only applies to videos; images are skipped.");
+            // With interpolation switched on as well, the cleaned-up video is interpolated but not upscaled.
+            if (interp is not null) interp.SkipUpscale = true;
+            else return await CleanupOnlyAsync(input, grainTag, ctx, ct);
+        }
+        else if (grain.OnlyGrain)
         {
             // With interpolation switched on as well, the video is interpolated and grained but not upscaled.
             if (interp is not null) interp.SkipUpscale = true;
@@ -145,6 +152,17 @@ public static class Upscaler
             MediaKind.Video => await VideoUpscaler.RunAsync(input, output, ctx, ct),
             _ => throw new NotSupportedException("Not an image or video file: " + input),
         };
+    }
+
+    /// <summary>Deinterlacing / inverse telecine and the other clean-up options, without upscaling, at the source's size.</summary>
+    static async Task<string> CleanupOnlyAsync(string input, string grainTag, UpscaleContext ctx, CancellationToken ct)
+    {
+        ToolManager.Require(ToolCatalog.FFmpeg);
+        var output = OutputPath(input, ctx.OutputDirectory, "clean" + grainTag, ctx.Output.VideoExtension);
+        ctx.Log($"{Path.GetFileName(input)} -> {output}");
+        ctx.Log("Clean up only: no upscaling; the source's size and pixel aspect are kept" +
+                (ctx.Output.Resolution != OutputResolution.Model ? " (the output size setting is not used)." : "."));
+        return await VideoUpscaler.RunAsync(input, output, ctx, ct);
     }
 
     /// <summary>Adds film grain to a file that is already upscaled: same size and frame rate, no engine involved.</summary>

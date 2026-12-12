@@ -100,6 +100,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   NTSC by mixing fields, so moving outlines are no longer ghosted. See [Blended frames](#blended-frames).
 - **Smooth jagged lines** (videos, off by default): joins stair-stepped outlines into smooth lines before upscaling, for
   cartoons whose thin lines turn into saw teeth. See [Jagged lines](#jagged-lines).
+- **Clean up only** (videos, off by default): runs the field handling and the clean-up options above without upscaling,
+  at the source's own size, to finish the video in another upscaler. See [Clean up only](#clean-up-only).
 - **Frame interpolation** (videos): RIFE, CAIN or DAIN after upscaling, 2x-8x the frame rate (RIFE v4.x and DAIN;
   the other models are 2x only). *Interpolate only* changes the frame rate without upscaling.
 - **Film grain** (videos and images): gives over-smooth, plastic-looking upscales a natural texture. Pick a look and an
@@ -365,16 +367,28 @@ interpolation and averages the two, which joins the dashes into a line before th
 - It works with every engine and model, on any video, after deinterlacing and the other clean-up options.
 - Very fine detail gets a little softer, so leave it off for videos whose lines are already smooth. Try a preview first.
 
+### Clean up only
+
+*Clean up only (no upscaling)* writes the video after deinterlacing / inverse telecine, rainbow and blended-frame removal
+and line smoothing, but without upscaling, for upscalers that do not fix these themselves (Topaz Video AI's Starlight
+models, for one). A 22-minute DVD episode takes a couple of minutes.
+
+- The result keeps the source's size and pixel aspect (a 720x480 DVD stays 720x480, flagged 4:3) at the frame rate after
+  the field handling: 23.976 fps for telecined film, 59.94 / 50 fps for interlaced video on Auto.
+- The engine and the output size are not used. Audio, subtitles and chapters are copied as usual.
+- ProRes 422 HQ (MOV or MKV) is the safest codec for other apps. Leave film grain off: another upscaler treats it as noise.
+- With frame interpolation on, the cleaned-up video is interpolated but not upscaled.
+
 ## Building
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.13.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.14.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.14.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.14.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

@@ -28,6 +28,9 @@ public sealed class OutputSettings
     public bool RemoveBlends { get; set; }
     /// <summary>Join stair-stepped outlines into smooth lines before upscaling (see <see cref="LineSmoother"/>; videos only).</summary>
     public bool SmoothLines { get; set; }
+    /// <summary>Videos: only the clean-up steps (fields, rainbows, blended frames, jagged lines) run, no upscaling; the result
+    /// keeps the source's size and pixel aspect, ready for another upscaler.</summary>
+    public bool CleanupOnly { get; set; }
     /// <summary>Film grain, added last (after upscaling, interpolation and the resize).</summary>
     public GrainSettings Grain { get; set; } = new();
 

@@ -131,6 +131,7 @@ public static class Presets
         }
         if (p.Grain is { } g) s.Output.Grain = Json.Clone(g);
         else s.Output.Grain.Only = false;   // the preset picks an engine, so it has to run
+        s.Output.CleanupOnly = false;
         s.Preset = p.Name;
     }
 
