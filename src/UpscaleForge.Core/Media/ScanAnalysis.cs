@@ -49,6 +49,9 @@ public readonly record struct FieldSample(char Repeat, char Single)
 /// <item>Interlaced video shows combing on most moving frames, almost all with one field order. idet's per-frame verdict
 /// is noisy on fine detail; progressive video that fools it gets both field orders about equally, so a dominant
 /// order is required.</item>
+/// <item>idet misses repeated fields under film grain, so 29.97 / 30 fps sections are also checked field by field: in
+/// telecined film each field parity has one near-copy of the previous same-parity field in every 5 frames, always on the
+/// same beat (<see cref="FilmCadence"/>). Interlaced video has no such beat.</item>
 /// <item>Soft telecine (DVD film with repeat-field flags) is recognised from the frame rates: FFmpeg decodes the film
 /// frames as they are.</item>
 /// </list>
@@ -59,7 +62,9 @@ public static class ScanAnalysis
     enum Section { Static, Progressive, Interlaced, Telecined }
 
     const int SectionFrames = 400;
-    const int Version = 1;
+    const int Version = 2;
+    /// <summary>Size of each field in the cadence check (whole field, averaged down: grain mostly cancels out).</summary>
+    public const int CadenceW = 180, CadenceH = 120;
 
     sealed class Cached
     {
@@ -86,6 +91,8 @@ public static class ScanAnalysis
             $"{m.VideoCodec} at {m.RFrameRate} fps with pulldown flags; {m.Fps:0.###} fps of film frames");
         var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
         var sections = new List<IReadOnlyList<FieldSample>>();
+        var cadence = new List<bool>();
+        bool ntscRate = Math.Abs(m.Fps - 30000 / 1001.0) < 0.05 || Math.Abs(m.Fps - 30) < 0.05;
         foreach (var start in SectionStarts(m.Duration))
         {
             var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
@@ -94,9 +101,67 @@ public static class ScanAnalysis
                 "-vf", "idet,metadata=mode=print:file=-", "-frames:v", SectionFrames.ToString(CultureInfo.InvariantCulture), "-f", "null", "-"]);
             var r = await ProcessRunner.CaptureAsync(new() { FileName = ffmpeg, Args = args }, ct, 300_000);
             var samples = ParseIdet(r.Output);
-            if (samples.Count > 0) sections.Add(samples);
+            if (samples.Count == 0) continue;
+            sections.Add(samples);
+            cadence.Add(ntscRate && FilmCadence(await ReadFieldsAsync(ffmpeg, m.Path, start, ct)));
         }
-        return Classify(sections, m.FieldOrder);
+        return Classify(sections, m.FieldOrder, cadence);
+    }
+
+    /// <summary>The section's fields, one after the other, as <see cref="CadenceW"/> x <see cref="CadenceH"/> grey bytes.</summary>
+    static async Task<byte[]> ReadFieldsAsync(string ffmpeg, string path, double start, CancellationToken ct)
+    {
+        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
+        if (start > 0) args.AddRange(["-ss", start.ToString("0.###", CultureInfo.InvariantCulture)]);
+        args.AddRange(["-i", path, "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", $"separatefields,scale={CadenceW}:{CadenceH}:flags=area,format=gray",
+            "-frames:v", (2 * SectionFrames).ToString(CultureInfo.InvariantCulture), "-f", "rawvideo", "-"]);
+        var (p, err) = ProcessRunner.StartBinaryReader(new() { FileName = ffmpeg, Args = args }, _ => { });
+        using (p)
+        {
+            using var reg = ct.Register(() => ProcessRunner.Kill(p));
+            using var ms = new MemoryStream();
+            try { await p.StandardOutput.BaseStream.CopyToAsync(ms, ct); }
+            catch (OperationCanceledException) { ProcessRunner.Kill(p); throw; }
+            await p.WaitForExitAsync(CancellationToken.None);
+            await err;
+            return ms.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// True when the fields (alternating parities, <see cref="CadenceW"/> x <see cref="CadenceH"/> grey bytes each) carry
+    /// the 3:2 pulldown beat: per parity, the mean difference to the previous same-parity field is measured; in each 5-frame
+    /// window that moves, a field clearly quieter than the rest is a repeat. Film puts at least 85% of them on one beat per
+    /// parity, with at least 12 such windows; interlaced video scatters them (and grain alone makes none).
+    /// </summary>
+    public static bool FilmCadence(ReadOnlySpan<byte> fields)
+    {
+        int size = CadenceW * CadenceH, count = fields.Length / size;
+        int clear = 0, onBeat = 0;
+        for (int parity = 0; parity < 2; parity++)
+        {
+            var diffs = new List<double>();
+            for (int i = parity + 2; i < count; i += 2)
+            {
+                var a = fields.Slice(i * size, size);
+                var b = fields.Slice((i - 2) * size, size);
+                long sum = 0;
+                for (int k = 0; k < size; k++) sum += Math.Abs(a[k] - b[k]);
+                diffs.Add(sum / (double)size);
+            }
+            var beats = new int[5];
+            for (int w = 0; w + 5 <= diffs.Count; w += 5)
+            {
+                int min = w;
+                for (int k = w + 1; k < w + 5; k++) if (diffs[k] < diffs[min]) min = k;
+                double second = double.MaxValue;
+                for (int k = w; k < w + 5; k++) if (k != min) second = Math.Min(second, diffs[k]);
+                if (second >= 1.0 && second > 2.0 * diffs[min]) { beats[min - w]++; clear++; }
+            }
+            onBeat += beats.Max();
+        }
+        return clear >= 12 && onBeat >= 0.85 * clear;
     }
 
     /// <summary>Whole file when it is short; otherwise five sections at 10, 30, 50, 70 and 90%.</summary>
@@ -130,12 +195,13 @@ public static class ScanAnalysis
         return list;
     }
 
-    static Section ClassifySection(IReadOnlyList<FieldSample> f)
+    static Section ClassifySection(IReadOnlyList<FieldSample> f, bool filmCadence)
     {
         int n = f.Count;
         if (n < 15) return Section.Static;
         double repeated = f.Count(s => s.Repeated) / (double)n;
         if (repeated > 0.8) return Section.Static;   // nothing moves: every field equals the last one
+        if (filmCadence) return Section.Telecined;
         int pairs = 0, same = 0;
         for (int i = 0; i + 5 < n; i++) { pairs++; if (f[i].Repeated == f[i + 5].Repeated) same++; }
         if (repeated is >= 0.15 and <= 0.65 && same >= 0.75 * pairs) return Section.Telecined;
@@ -145,10 +211,11 @@ public static class ScanAnalysis
         return inter + prog == 0 ? Section.Static : Section.Progressive;
     }
 
-    /// <summary>Combines the sections: telecine and interlacing anywhere count, with the container's flag as the fallback.</summary>
-    public static ScanReport Classify(IReadOnlyList<IReadOnlyList<FieldSample>> sections, string fieldOrderFlag)
+    /// <summary>Combines the sections: telecine and interlacing anywhere count, with the container's flag as the fallback.
+    /// <paramref name="filmCadence"/>: per section, whether <see cref="FilmCadence"/> found the pulldown beat.</summary>
+    public static ScanReport Classify(IReadOnlyList<IReadOnlyList<FieldSample>> sections, string fieldOrderFlag, IReadOnlyList<bool>? filmCadence = null)
     {
-        var kinds = sections.Select(ClassifySection).ToList();
+        var kinds = sections.Select((s, i) => ClassifySection(s, filmCadence is not null && i < filmCadence.Count && filmCadence[i])).ToList();
         int tele = kinds.Count(k => k == Section.Telecined), inter = kinds.Count(k => k == Section.Interlaced);
         int prog = kinds.Count(k => k == Section.Progressive), stat = kinds.Count(k => k == Section.Static);
         var combed = sections.Where((s, i) => kinds[i] is Section.Interlaced or Section.Telecined).SelectMany(s => s).ToList();

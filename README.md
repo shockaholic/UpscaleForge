@@ -303,7 +303,10 @@ repeat-field flag gave it. The frame count and duration the muxer stores with th
 so these are recognised as soft telecine too and upscaled at 23.976 fps, without a repeated frame in every five.
 
 Detection runs FFmpeg's `idet` filter on 400 frames at five points of the file (the whole file when it is under a
-minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Interlacing shows
+minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Film grain can hide
+those repeats from `idet`, so 29.97 fps video is also compared field by field: in telecined film each field nearly
+repeats the previous field of its kind once in every 5 frames, always on the same beat, which interlaced video
+never does (live-action film such as *Tales from the Darkside*). Interlacing shows
 up as combing with one field order, so progressive video with fine detail that fools `idet` is not taken for
 interlaced, and video wrongly flagged progressive is still caught. The result shows in the queue and in the player
 (with what to do about it); the log gives the details.
@@ -366,12 +369,12 @@ interpolation and averages the two, which joins the dashes into a line before th
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.13.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.13.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.13.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

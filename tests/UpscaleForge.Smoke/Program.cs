@@ -311,6 +311,30 @@ static int SelfTest()
         ScanAnalysis.Classify([Frames("B", 400)], "tt").TopFieldFirst == false
         && ScanAnalysis.Classify([Frames("P", 400)], "bb").TopFieldFirst == false
         && ScanAnalysis.Classify([Frames("P", 400)], "").TopFieldFirst);
+    // Fields as flat grey images: each parity steps by 10 per frame; a repeated field keeps the last value.
+    byte[] Fields(int frames, Func<int, int, bool> repeat)
+    {
+        int size = ScanAnalysis.CadenceW * ScanAnalysis.CadenceH;
+        var data = new byte[2 * frames * size];
+        for (int p = 0; p < 2; p++)
+        {
+            int v = 0;
+            for (int i = 0; i < frames; i++)
+            {
+                if (i > 0 && !repeat(i, p)) v = (v + 10) % 250;
+                Array.Fill(data, (byte)v, (2 * i + p) * size, size);
+            }
+        }
+        return data;
+    }
+    var rnd = new Random(5);
+    Check("fields: the 3:2 beat is found field by field; motion or scattered quiet fields are not film",
+        ScanAnalysis.FilmCadence(Fields(400, (i, p) => i % 5 == (p == 0 ? 1 : 3)))
+        && !ScanAnalysis.FilmCadence(Fields(400, (i, p) => false))
+        && !ScanAnalysis.FilmCadence(Fields(400, (i, p) => rnd.Next(5) == 0))
+        && !ScanAnalysis.FilmCadence(Fields(25, (i, p) => i % 5 == 1))             // too few windows to tell
+        && ScanAnalysis.Classify([Frames("T", 400)], "tt", [true]).Type == ScanType.Telecined
+        && ScanAnalysis.Classify([Frames("T", 400), Frames("T", 400)], "tt", [true, false]).Type == ScanType.Mixed);
     var ntsc = new MediaInfo { Path = "a.mpg", Width = 720, Height = 480, FrameRate = "30000/1001", Fps = 30000 / 1001.0, Duration = 10, FrameCountEstimate = 300, FieldOrder = "tt", VideoCodec = "mpeg2video" };
     var pal = new MediaInfo { Path = "b.mpg", Width = 720, Height = 576, FrameRate = "25/1", Fps = 25, Duration = 10, FrameCountEstimate = 250, FieldOrder = "bb" };
     var dbl = FieldProcessing.Plan(FieldMode.DeinterlaceDouble, ntsc, null);
