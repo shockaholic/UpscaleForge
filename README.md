@@ -394,6 +394,8 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 - The result keeps the source's size and pixel aspect (a 720x480 DVD stays 720x480, flagged 4:3) at the frame rate after
   the field handling: 23.976 fps for telecined film, 59.94 / 50 fps for interlaced video on Auto.
+- DVD-size sources keep their own colours (BT.601, tagged NTSC or PAL as the source), where upscales become HD
+  colour (BT.709). Programs that ignore the tags and assume BT.601 for SD video still show the right colours.
 - The engine and the output size are not used. Audio, subtitles and chapters are copied as usual.
 - ProRes 422 HQ (MOV or MKV) is the safest codec for other apps. Leave film grain off: another upscaler treats it as noise.
 - With frame interpolation on, the cleaned-up video is interpolated but not upscaled.
@@ -402,12 +404,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.15.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.15.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

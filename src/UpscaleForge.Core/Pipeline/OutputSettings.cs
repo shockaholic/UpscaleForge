@@ -87,13 +87,24 @@ public static class VideoCodecs
     /// <paramref name="highBitDepth"/> (PyTorch's 16-bit output) the lossless RGB codecs store 10 bits per channel.
     /// With <paramref name="grain"/> the options start with the grain textures as extra inputs, so they must come right
     /// after the main input. <paramref name="head"/> are filters that run before everything else.
+    /// With <paramref name="keepSdColour"/> (clean up only: the output stays SD) a BT.601 source keeps BT.601 and its own
+    /// primaries, so programs that ignore the tags and assume BT.601 for SD still show the right colours.
     /// </summary>
     public static List<string> EncodeArgs(VideoCodec codec, MediaInfo src, bool highBitDepth = false,
-        ResizePlan? resize = null, int inW = 0, int inH = 0, SegmentGrain? grain = null, string head = "", string transfer = "bt709")
+        ResizePlan? resize = null, int inW = 0, int inH = 0, SegmentGrain? grain = null, string head = "", string transfer = "bt709",
+        bool keepSdColour = false)
     {
         var matrix = OutputMatrix(src);
         var tag = matrix == "bt2020" ? "bt2020nc" : "bt709";
         var prim = matrix == "bt2020" ? "bt2020" : "bt709";
+        if (keepSdColour && SourceMatrix(src) == "bt601")
+        {
+            bool pal = src.Height == 576 || src.Height != 480 && Math.Abs(src.Fps - 25) < 0.05;
+            matrix = "bt601";
+            tag = src.ColorSpace is "bt470bg" or "smpte170m" ? src.ColorSpace : pal ? "bt470bg" : "smpte170m";
+            prim = Known(src.ColorPrimaries) ?? (pal ? "bt470bg" : "smpte170m");
+            transfer = Known(src.ColorTransfer) ?? "smpte170m";
+        }
         var sar = resize is { SquarePixels: true } ? "1" : src.SampleAspect.Replace(':', '/');
         var pre = resize?.Filter(inW, inH) is { } rf ? rf + "," : "";
         if (head.Length > 0) pre = head + "," + pre;
@@ -123,4 +134,6 @@ public static class VideoCodecs
         }
         return args;
     }
+
+    static string? Known(string tag) => tag is { Length: > 0 } and not "unknown" and not "unspecified" ? tag : null;
 }

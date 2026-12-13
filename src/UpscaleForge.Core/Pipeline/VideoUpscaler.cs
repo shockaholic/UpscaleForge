@@ -229,7 +229,7 @@ public static class VideoUpscaler
         if (rainbowStep > 0) key += $"|rainbows{rainbowStep}";
         if (unblend) key += "|unblend";
         if (smooth) key += "|smooth";
-        if (ctx.Output.CleanupOnly) key += "|cleanup";
+        if (ctx.Output.CleanupOnly) key += "|cleanup-sd601";
         if (ctx.Interpolation is { Enabled: true } ip) key += "|" + Json.Serialize(ip);
         if (ctx.Output.Grain.Enabled) key += "|" + Json.Serialize(ctx.Output.Grain);
         if (ctx.Output.Resolution != OutputResolution.Model)
@@ -429,7 +429,7 @@ public static class VideoUpscaler
                     };
                     args.AddRange(VideoCodecs.EncodeArgs(ctx.Output.VideoCodec, src, highBitDepth: true,
                         upscale ? OutputResolution.Plan(ctx.Output, src.Width, src.Height, src.PixelAspect) : null, outW, outH,
-                        grain is null ? null : new(grain, src.FrameRate, (long)index * state.ChunkFrames)));
+                        grain is null ? null : new(grain, src.FrameRate, (long)index * state.ChunkFrames), keepSdColour: !upscale));
                     args.AddRange(["-y", encTmp]);
                     var encSpec = new ProcessSpec { FileName = ffmpeg, Args = args };
                     if (index == state.Completed) ctx.Log(encSpec.CommandLine);

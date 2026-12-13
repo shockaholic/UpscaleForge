@@ -117,6 +117,12 @@ static int SelfTest()
     var hd = new MediaInfo { Width = 1920, Height = 1080, ColorSpace = "bt709" };
     Check("untagged SD is BT.601", VideoCodecs.SourceMatrix(sd) == "bt601");
     Check("SD upscale is tagged BT.709", VideoCodecs.OutputMatrix(sd) == "bt709");
+    var palSd = new MediaInfo { Width = 720, Height = 576, Fps = 25 };
+    Check("clean up only keeps SD colour: BT.601 matrix and NTSC / PAL tags; HD is unchanged",
+        string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, sd, keepSdColour: true)) is var a601
+        && a601.Contains("out_color_matrix=bt601") && a601.Contains("-colorspace smpte170m") && a601.Contains("-color_primaries smpte170m")
+        && string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, palSd, keepSdColour: true)).Contains("-color_primaries bt470bg")
+        && string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, hd, keepSdColour: true)).Contains("out_color_matrix=bt709"));
     Check("ProRes HQ args", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.ProRes422HQ, hd)).Contains("-profile:v 3"));
     Check("FFV1 keeps RGB, in a format VLC shows correctly", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.FFV1, hd)).Contains("format=bgra"));
     Check("HEVC keeps RGB", string.Join(' ', VideoCodecs.EncodeArgs(VideoCodec.HevcLossless, hd)).Contains("format=gbrp,"));
