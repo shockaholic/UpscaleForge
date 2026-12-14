@@ -9,7 +9,7 @@ using UpscaleForge.Core.Tools;
 //   --selftest                         checks that need no tools
 //   --install [id...]                  installs every tool, or only the given ids (prints PASS/FAIL per tool)
 //   --upscale <input> key=value...     runs one file through the real pipeline (prints DONE or FAILED)
-//        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1
+//        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1 steady=0
 //        (PyTorch: model = a file in the Models folder; the scale comes from the model)
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
@@ -145,6 +145,11 @@ static int SelfTest()
     Check("alpha pixel formats", TorchImageUpscaler.HasAlpha("rgba") && TorchImageUpscaler.HasAlpha("ya8") && TorchImageUpscaler.HasAlpha("yuva420p")
                                  && !TorchImageUpscaler.HasAlpha("yuvj420p") && !TorchImageUpscaler.HasAlpha("rgb24"));
     Check("16-bit sources stay 16-bit", TorchImageUpscaler.IsDeep("rgb48be") && !TorchImageUpscaler.IsDeep("rgb24"));
+    {
+        var info = System.Text.Json.JsonSerializer.Deserialize<TorchModelInfo>("""{"frames":5,"architecture":"TemporalSPANv2","architectureId":"TSPANv2","scale":2,"inputChannels":3,"outputChannels":3}""", Json.Options)!;
+        var m = new LocalModel { FileName = "t.safetensors", Path = "t.safetensors", Info = info };
+        Check("multi-frame model info", info.Frames == 5 && m.Usable && m.Summary == "TemporalSPANv2, 2x, 5 frames");
+    }
 
     // OpenModelDB
     Check("url: mirror before GitHub before Drive", OpenModelDb.PickUrl([
@@ -606,6 +611,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         TileSize = int.Parse(Get("tile", "0")),
         Tta = Get("tta", "0") == "1",
         Fp16 = Get("fp16", "1") == "1",
+        Steady = Get("steady", "0") == "1",
         Steps = int.Parse(Get("steps", "0")),
     };
     engine.Model = Get("model", EngineCatalog.Get(engine.Engine).Models.FirstOrDefault()?.Id ?? "");

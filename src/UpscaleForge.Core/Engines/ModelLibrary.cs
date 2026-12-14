@@ -17,6 +17,8 @@ public sealed class TorchModelInfo
     public string SizeRequirements { get; set; } = "";
     public List<string> Tags { get; set; } = [];
     public string Purpose { get; set; } = "";
+    /// <summary>How many source frames make one output frame (1, or e.g. 5 for a TemporalSPANv2 video model).</summary>
+    public int Frames { get; set; } = 1;
     public bool IsRgb => InputChannels == 3 && OutputChannels == 3;
 }
 
@@ -44,7 +46,7 @@ public sealed class LocalModel
     public string DisplayName => Source?.Name is { Length: > 0 } n ? n : System.IO.Path.GetFileNameWithoutExtension(FileName);
     public string Summary => Error is not null ? "cannot load: " + Error
         : Info is null ? "not inspected yet"
-        : $"{Info.Architecture}, {Info.Scale}x" + (Info.IsRgb ? "" : $", {Info.InputChannels}->{Info.OutputChannels} channels (not supported)");
+        : $"{Info.Architecture}, {Info.Scale}x" + (Info.Frames > 1 ? $", {Info.Frames} frames" : "") + (Info.IsRgb ? "" : $", {Info.InputChannels}->{Info.OutputChannels} channels (not supported)");
     public override string ToString() => DisplayName;
 }
 
@@ -211,6 +213,7 @@ public static class TorchWorker
         "--width", width.ToString(), "--height", height.ToString(),
         "--tile", Math.Max(0, s.TileSize).ToString(),
         "--fp16", s.Fp16 ? "1" : "0",
+        "--steady", s.Steady ? "1" : "0",
         "--device", s.Gpu == "cpu" ? "cpu" : Hardware.SystemHardware.TorchDevice,
     ]);
 

@@ -212,6 +212,23 @@ only accepts tensors and plain data, so a model file cannot run code.
 Speed varies a lot by architecture. 1080p → 4K on an M6 (32 GB), fp16: Compact ≈ 12 fps, SPAN ≈ 3.5 fps,
 OmniSR ≈ 0.1 fps. Pick Compact / SPAN for long videos and the transformers (DAT, HAT, OmniSR...) for images.
 
+**Multi-frame models.** TemporalSPANv2 models from [traiNNer-redux](https://github.com/the-database/traiNNer-redux)
+(`temporalspanv2`, Apache 2.0) also load, although spandrel does not know them: each output frame is made from itself
+and its neighbours (usually 5 frames), so DVD noise that differs from frame to frame can be told apart from detail.
+The models list shows them as "TemporalSPANv2, 2x, 5 frames".
+- Every frame's features and every 3-frame step are worked out once and reused by the neighbouring outputs, so a
+  5-frame model costs about two single-frame passes per frame, not four.
+- Past the first or last frame, and across a scene cut, the nearest frame on the same side is repeated instead, so
+  no picture from another shot leaks in. A cut is a big change of a small grey thumbnail, or a smaller change that is
+  six times the biggest change of the eight frames before (cartoons hold each drawing for two or more frames).
+- Videos stream through one worker as usual; with frame interpolation (chunk folders) each chunk starts afresh.
+
+**Steady still areas** (PyTorch, videos) blends each upscaled frame with up to 2 frames before and after, only where
+that part of the picture stands still (a 5×5 average of the difference: full weight when it is the same, none from
+3 levels of 255 up). It calms the shimmer of DVD noise, which an upscaler draws a little differently on every frame;
+moving things and cuts get no weight, so nothing ghosts. Output files get `_steady` after the model name. On an Angry
+Beavers episode the change in still areas dropped by about 45% with no measurable loss of detail.
+
 ### Diffusion engines
 
 | Engine | Models | Scales | For | Weights |
@@ -404,12 +421,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.15.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.16.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.15.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

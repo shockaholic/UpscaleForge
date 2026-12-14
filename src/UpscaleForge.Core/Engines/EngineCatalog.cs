@@ -22,6 +22,11 @@ public sealed class EngineSettings
     public string Threads { get; set; } = "";
     /// <summary>PyTorch only: half precision on the GPU when the architecture supports it (about twice as fast).</summary>
     public bool Fp16 { get; set; } = true;
+    /// <summary>
+    /// PyTorch videos: blend each upscaled frame with up to 2 frames before and after where the picture stands still
+    /// (uf_torch_worker.py Steadier), which calms the shimmer of DVD noise. Moving areas and cuts are left alone.
+    /// </summary>
+    public bool Steady { get; set; }
     /// <summary>SUPIR only: sampling steps; 0 = its default (50).</summary>
     public int Steps { get; set; }
 }
@@ -239,7 +244,7 @@ public static class EngineCatalog
     public static string Tag(EngineSettings s) => s.Engine switch
     {
         EngineKind.RealEsrgan => $"realesrgan-{(s.Model == "realesr-animevideov3" ? "av3" : s.Model.Replace("realesrgan-", ""))}-x{s.Scale}",
-        EngineKind.PyTorch => SafeTag(Path.GetFileNameWithoutExtension(s.Model)),
+        EngineKind.PyTorch => SafeTag(Path.GetFileNameWithoutExtension(s.Model)) + (s.Steady ? "_steady" : ""),
         EngineKind.RealSr => $"realsr-{s.Model.Replace("models-", "")}-x{s.Scale}",
         EngineKind.Srmd => $"srmd-x{s.Scale}-n{s.Noise}",
         EngineKind.SeedVR2 => $"seedvr2-{s.Model}-x{s.Scale}",
