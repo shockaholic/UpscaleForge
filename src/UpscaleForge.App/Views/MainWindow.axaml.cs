@@ -37,6 +37,9 @@ public partial class MainWindow : Window, IUiServices
         if (int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_HEIGHT"), out var h) && h > 0) Height = h;
         GrainExpander.IsExpanded = true;
         await Task.Delay(2500); // let probes and the tool check fill in
+        // UPSCALEFORGE_SCREENSHOT_WAIT=60 waits that many seconds more (scans of files added on the command line).
+        if (int.TryParse(Environment.GetEnvironmentVariable("UPSCALEFORGE_SCREENSHOT_WAIT"), out var wait) && wait > 0)
+            await Task.Delay(wait * 1000);
         // UPSCALEFORGE_AUTOSTART=1 also runs the queue first (tests the UI's run loop end to end).
         if (Environment.GetEnvironmentVariable("UPSCALEFORGE_AUTOSTART") == "1")
             await vm.Upscale.StartCommand.ExecuteAsync(null);

@@ -77,7 +77,7 @@ if (args.Length > 1 && args[0] == "--scan")
     {
         var m = await MediaProbe.ProbeAsync(f);
         var r = await ScanAnalysis.AnalyzeAsync(m);
-        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}" + (r.Cleanup is { } c ? $" | CLEANUP rainbows={c.Rainbows} ({c.RainbowShare * 1000:0.00}/1000) blends={c.Blends} ({c.BlendShare:P1})" : ""));
+        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}" + (r.Cleanup is { } c ? $" | CLEANUP rainbows={c.Rainbows} ({c.RainbowShare * 1000:0.00}/1000) blends={c.Blends} ({c.BlendShare:P1})" : "") + (r.Shimmer is { } s ? $" | SHIMMER steady={s.Steady} level={s.Level:0.00} still={s.StillShare:P0}" : ""));
     }
     return 0;
 }
@@ -384,6 +384,30 @@ static int SelfTest()
         && FieldProcessing.Plan(FieldMode.Auto, ntsc, null).Filter is null
         && FieldProcessing.Plan(FieldMode.Off, ntsc, new ScanReport(ScanType.Interlaced, true, "")).Filter is null
         && FieldProcessing.Apply(ntsc, FieldPlan.None) == ntsc);
+    // Shimmer: a still picture whose noise changes every frame by +-1 level measures 2 (the frame-to-frame difference);
+    // the same noise frozen measures 0; a picture that keeps moving has no still area to judge.
+    ShimmerFindings Shimmer(Func<int, int, float> pixel)
+    {
+        var meter = new ShimmerMeter(64, 48);
+        for (int f = 0; f < 30; f++)
+        {
+            var y = new float[64 * 48];
+            for (int i = 0; i < y.Length; i++) y[i] = pixel(f, i);
+            meter.Add(y);
+        }
+        return meter.Result;
+    }
+    var noisy = Shimmer((f, i) => 100 + ((f + i) % 2 == 0 ? 1 : -1));
+    var frozen = Shimmer((f, i) => 100 + (i % 2 == 0 ? 1 : -1));
+    var moving = Shimmer((f, i) => (i % 64 + f * 7) % 32 * 8);
+    Check("shimmer scan: changing noise on a still picture counts, frozen noise and motion do not",
+        Math.Abs(noisy.Level - 2) < 1e-6 && noisy.StillShare > 0.99 && noisy.Steady
+        && frozen.Level == 0 && !frozen.Steady
+        && moving.StillShare == 0 && !moving.Steady
+        && ShimmerScan.Applies(ntsc) && ShimmerScan.Applies(pal) && !ShimmerScan.Applies(new MediaInfo { Width = 1920, Height = 1080 })
+        && ShimmerScan.Filter(pal, new ScanReport(ScanType.Interlaced, false, "")) == "bwdif=mode=send_frame:parity=bff:deint=all"
+        && ShimmerScan.Filter(ntsc, new ScanReport(ScanType.Telecined, true, ""))!.StartsWith("fieldmatch")
+        && ShimmerScan.Filter(ntsc, new ScanReport(ScanType.Progressive, true, "")) is null);
     bool palIvtcRefused;
     try { FieldProcessing.Plan(FieldMode.InverseTelecine, pal, null); palIvtcRefused = false; } catch (InvalidOperationException) { palIvtcRefused = true; }
     Check("fields: Auto per scan type; no inverse telecine outside 29.97 / 30 fps", palIvtcRefused

@@ -208,9 +208,9 @@ public partial class UpscaleViewModel : ObservableObject
     int _addBatch;
 
     /// <summary>
-    /// Once the files just added are scanned, ticks Remove rainbows and Remove blended frames when any of them needs it,
-    /// and unticks them when none does. Only the last batch of files added counts; picking another item in the queue
-    /// changes nothing, so an option unticked by hand stays off until files are added again.
+    /// Once the files just added are scanned, ticks Remove rainbows, Remove blended frames and Steady still areas when any
+    /// of them needs it, and unticks them when none does. Only the last batch of files added counts; picking another item
+    /// in the queue changes nothing, so an option unticked by hand stays off until files are added again.
     /// </summary>
     async Task ApplyCleanupFindingsAsync(List<Task<ScanReport?>> scans, int batch)
     {
@@ -219,14 +219,17 @@ public partial class UpscaleViewModel : ObservableObject
         var findings = reports.Where(r => r is not null).Select(r => r!).ToList();
         if (findings.Count == 0) return;    // images, or nothing could be scanned
         bool rainbows = findings.Any(r => r.Cleanup?.Rainbows == true), blends = findings.Any(r => r.Cleanup?.Blends == true);
-        if (rainbows == RemoveRainbows && blends == RemoveBlends) return;
+        bool steady = findings.Any(r => r.Shimmer?.Steady == true);
+        if (rainbows == RemoveRainbows && blends == RemoveBlends && steady == Steady) return;
         RemoveRainbows = rainbows;
         RemoveBlends = blends;
+        Steady = steady;
         var on = new List<string>();
         if (rainbows) on.Add("Remove rainbows");
         if (blends) on.Add("Remove blended frames");
-        _main.Status = on.Count > 0 ? $"The scan found faults to clean up: {string.Join(" and ", on)} turned on."
-            : "The scan found no rainbows or blended frames: those clean-up options are off.";
+        if (steady) on.Add("Steady still areas");
+        _main.Status = on.Count > 0 ? $"The scan set {string.Join(", ", on)} for the files just added; the other clean-up options are off."
+            : "The scan found no rainbows, blended frames or noise shimmer: those options are off.";
     }
 
     /// <summary>Reads the file's details and, for videos, scans it (null when it is not a video or cannot be scanned).</summary>
@@ -243,7 +246,8 @@ public partial class UpscaleViewModel : ObservableObject
             try
             {
                 var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(info));
-                item.Info = $"{info.Summary} · {scan.Label}" + (scan.Cleanup is { Any: true } c ? " · " + c.Summary : "");
+                item.Info = $"{info.Summary} · {scan.Label}" + (scan.Cleanup is { Any: true } c ? " · " + c.Summary : "")
+                    + (scan.Shimmer is { Steady: true } s ? " · " + s.Summary : "");
                 return scan;
             }
             catch { return null; }

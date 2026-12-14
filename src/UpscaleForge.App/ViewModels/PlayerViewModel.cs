@@ -233,7 +233,8 @@ public partial class PlayerViewModel : ObservableObject
         {
             var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(m, ct), ct);
             if (!ct.IsCancellationRequested)
-                Details = $"{details} · {scan.Label}: {scan.Advice}" + (scan.Cleanup is { } c ? $" · {c.Summary}" : "");
+                Details = $"{details} · {scan.Label}: {scan.Advice}" + (scan.Cleanup is { } c ? $" · {c.Summary}" : "")
+                    + (scan.Shimmer is { } s ? $" · {s.Summary}" : "");
         }
         catch (OperationCanceledException) { }
         catch { if (!ct.IsCancellationRequested) Details = $"{details} · {m.ScanLabel}"; }

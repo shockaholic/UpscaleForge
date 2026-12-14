@@ -347,11 +347,11 @@ interpolation, chunking and resume work on them as on any progressive video (res
 ### Clean-up check
 
 When you add files, the scan that finds interlacing also checks 25 and 50 fps videos for rainbows and blended frames,
-on the same five sections (it adds 10-30 seconds per file, once: the result is kept). When it finishes, *Remove rainbows*
-and *Remove blended frames* are ticked if any of the files just added needs them, and unticked if none does. The queue
-and the player show what was found.
+and standard-definition videos for noise shimmer, on the same five sections (it adds 10-40 seconds per file, once: the
+result is kept). When it finishes, *Remove rainbows*, *Remove blended frames* and *Steady still areas* are ticked if any
+of the files just added needs them, and unticked if none does. The queue and the player show what was found.
 
-- Only adding files changes the two options. Selecting another file in the queue does not, so an option you untick
+- Only adding files changes these options. Selecting another file in the queue does not, so an option you untick
   stays off until you add files again.
 - Rainbows: in still parts of the picture, a colour that turns the other way 4 fields later and is back after 8. *The
   Tick* scores 0.4-2.7 per 1000 still pixels, a native PAL drama 0.07; the limit is 0.35. A false alarm costs little,
@@ -359,6 +359,11 @@ and the player show what was found.
 - Blended frames: the same score the filter uses, on the sampled sections. *The Tick* shows a mixed field in 14-65% of
   moving frames; native PAL and NTSC video, soft and dim live action included, 0%. The limit is 5%.
 - NTSC videos are never ticked: both filters only work on PAL.
+- Noise shimmer: in still parts of the picture (no change 2 frames before and after), the mean change to the next
+  frame, after the field handling Auto picks, at 240 lines. DVDs of hand-drawn cartoons and tape-sourced shows score
+  0.55-1.0 levels of 255; digitally made cartoon DVDs (*Aqua Teen Hunger Force*, *Regular Show*, *Metalocalypse*)
+  0.04-0.13. The limit is 0.35. HD videos are not checked: what moves there is film grain, which is worth keeping.
+  *Steady still areas* only applies to PyTorch models; with another engine the tick does nothing.
 - *Smooth jagged lines* is not checked: no measure tried told the stair-stepped lines of *Tales from the Cryptkeeper*
   apart from the crisp lines of other cartoons, so it stays your choice.
 
@@ -421,12 +426,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.16.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.16.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

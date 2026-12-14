@@ -221,7 +221,7 @@
                                 ToolTip.Tip="Deinterlacing / inverse telecine before upscaling (videos only)" />
                     </Grid>
                     <TextBlock Text="{Binding FieldsHint}" Classes="dim" TextWrapping="Wrap" />
-                    <TextBlock Text="The two PAL options below are set by the scan when you add files; untick them to keep them off."
+                    <TextBlock Text="The two PAL options below and Steady still areas are set by the scan when you add files; untick them to keep them off."
                                Classes="dim" TextWrapping="Wrap" />
                     <CheckBox Content="Remove rainbows (PAL DVDs made from NTSC tapes)" IsChecked="{Binding RemoveRainbows}"
                               ToolTip.Tip="For PAL cartoon DVDs whose fine detail shimmers in false colours. Needs a deinterlacing mode or Auto." />

@@ -14,6 +14,8 @@ public sealed record ScanReport(ScanType Type, bool TopFieldFirst, string Detail
 {
     /// <summary>Rainbows and blended fields, for 25 and 50 fps video (null when not checked).</summary>
     public CleanupFindings? Cleanup { get; init; }
+    /// <summary>Frame-to-frame shimmer in still picture, for standard-definition video (null when not checked).</summary>
+    public ShimmerFindings? Shimmer { get; init; }
 
     string Order => TopFieldFirst ? "top field first" : "bottom field first";
 
@@ -65,7 +67,7 @@ public static class ScanAnalysis
     enum Section { Static, Progressive, Interlaced, Telecined }
 
     const int SectionFrames = 400;
-    const int Version = 3;
+    const int Version = 4;
     /// <summary>Size of each field in the cadence check (whole field, averaged down: grain mostly cancels out).</summary>
     public const int CadenceW = 180, CadenceH = 120;
 
@@ -77,19 +79,26 @@ public static class ScanAnalysis
         public string Detail { get; set; } = "";
         public double? RainbowShare { get; set; }
         public double? BlendShare { get; set; }
+        public double? ShimmerLevel { get; set; }
+        public double? StillShare { get; set; }
     }
 
     public static async Task<ScanReport> AnalyzeAsync(MediaInfo m, CancellationToken ct = default)
     {
         var cache = CachePath(m.Path);
         if (cache is not null && Json.Load<Cached>(cache) is { Version: Version } c)
-            return new(c.Type, c.TopFieldFirst, c.Detail) { Cleanup = c.RainbowShare is { } r ? new(r, c.BlendShare ?? 0) : null };
+            return new(c.Type, c.TopFieldFirst, c.Detail)
+            {
+                Cleanup = c.RainbowShare is { } r ? new(r, c.BlendShare ?? 0) : null,
+                Shimmer = c.ShimmerLevel is { } s ? new(s, c.StillShare ?? 0) : null,
+            };
         var report = await RunAsync(m, ct);
         if (cache is not null)
             try
             {
                 Json.Save(cache, new Cached { Version = Version, Type = report.Type, TopFieldFirst = report.TopFieldFirst, Detail = report.Detail,
-                    RainbowShare = report.Cleanup?.RainbowShare, BlendShare = report.Cleanup?.BlendShare });
+                    RainbowShare = report.Cleanup?.RainbowShare, BlendShare = report.Cleanup?.BlendShare,
+                    ShimmerLevel = report.Shimmer?.Level, StillShare = report.Shimmer?.StillShare });
             }
             catch { }
         return report;
@@ -97,9 +106,17 @@ public static class ScanAnalysis
 
     static async Task<ScanReport> RunAsync(MediaInfo m, CancellationToken ct)
     {
+        var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
+        var report = await ScanTypeAsync(ffmpeg, m, ct);
+        if (CleanupScan.Applies(m, report)) report = report with { Cleanup = await CleanupScan.RunAsync(ffmpeg, m, report, ct) };
+        if (ShimmerScan.Applies(m)) report = report with { Shimmer = await ShimmerScan.RunAsync(ffmpeg, m, report, ct) };
+        return report;
+    }
+
+    static async Task<ScanReport> ScanTypeAsync(string ffmpeg, MediaInfo m, CancellationToken ct)
+    {
         if (IsSoftTelecine(m)) return new(ScanType.SoftTelecine, FlagTff(m.FieldOrder),
             $"{m.VideoCodec} at {m.RFrameRate} fps with pulldown flags; {m.Fps:0.###} fps of film frames");
-        var ffmpeg = ToolManager.Require(ToolCatalog.FFmpeg);
         var sections = new List<IReadOnlyList<FieldSample>>();
         var cadence = new List<bool>();
         bool ntscRate = Math.Abs(m.Fps - 30000 / 1001.0) < 0.05 || Math.Abs(m.Fps - 30) < 0.05;
@@ -115,8 +132,7 @@ public static class ScanAnalysis
             sections.Add(samples);
             cadence.Add(ntscRate && FilmCadence(await ReadFieldsAsync(ffmpeg, m.Path, start, ct)));
         }
-        var report = Classify(sections, m.FieldOrder, cadence);
-        return CleanupScan.Applies(m, report) ? report with { Cleanup = await CleanupScan.RunAsync(ffmpeg, m, report, ct) } : report;
+        return Classify(sections, m.FieldOrder, cadence);
     }
 
     /// <summary>The section's fields, one after the other, as <see cref="CadenceW"/> x <see cref="CadenceH"/> grey bytes.</summary>
