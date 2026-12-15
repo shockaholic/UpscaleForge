@@ -321,6 +321,9 @@ checked first, and the **Fields** setting decides what happens before upscaling:
 MKV remuxes of soft-telecined DVDs (MakeMKV, mkvmerge) report 29.97 fps, because each frame keeps the length its
 repeat-field flag gave it. The frame count and duration the muxer stores with the stream show the 23.976 film rate,
 so these are recognised as soft telecine too and upscaled at 23.976 fps, without a repeated frame in every five.
+Some remuxes of interlaced video go the other way: their timestamps read as 59.94 fps for 29.97 frames. When those
+tags count half the reported rate, the tags' rate is used, so deinterlacing to one frame per field gives 59.94 fps,
+not 119.88 with every frame shown twice.
 
 Detection runs FFmpeg's `idet` filter on 400 frames at five points of the file (the whole file when it is under a
 minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Film grain can hide
@@ -426,12 +429,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.16.1 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.16.2 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.1 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.1 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.2 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.2 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

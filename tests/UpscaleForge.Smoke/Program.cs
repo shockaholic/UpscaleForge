@@ -431,6 +431,20 @@ static int SelfTest()
         film.FrameRate == "24000/1001" && film.FrameCountEstimate == 32808 && ScanAnalysis.IsSoftTelecine(film)
         && video.FrameRate == "30000/1001" && !ScanAnalysis.IsSoftTelecine(video)
         && h264.FrameRate == "30000/1001" && !ScanAnalysis.IsSoftTelecine(h264));
+    // WKRP's DVD remux: ffprobe says 59.94 (19001/317) for 29.97 interlaced frames; the tags count 44846 in 24:56.
+    var wkrp = MediaProbe.Parse("x.mkv", """
+        {"streams":[{"index":0,"codec_name":"mpeg2video","codec_type":"video","width":720,"height":480,"field_order":"tt",
+          "r_frame_rate":"19001/317","avg_frame_rate":"19001/317","tags":{"NUMBER_OF_FRAMES-eng":"44846","DURATION-eng":"00:24:56.361000000"}}],
+         "format":{"format_name":"matroska,webm","duration":"1496.361000"}}
+        """);
+    var real60 = MediaProbe.Parse("x.mkv", """
+        {"streams":[{"index":0,"codec_name":"h264","codec_type":"video","width":1280,"height":720,
+          "r_frame_rate":"60000/1001","avg_frame_rate":"60000/1001","tags":{"NUMBER_OF_FRAMES":"89692","DURATION":"00:24:56.361000000"}}],
+         "format":{"format_name":"matroska,webm","duration":"1496.361000"}}
+        """);
+    Check("rate: an MKV remux reported at its field rate takes the frame rate its tags count",
+        wkrp.FrameRate == "30000/1001" && wkrp.FrameCountEstimate == 44846 && wkrp.RateFromTags && !ScanAnalysis.IsSoftTelecine(wkrp)
+        && FieldProcessing.MultiplyRate(wkrp.FrameRate, 2, 1) is "60000/1001" && real60.FrameRate == "60000/1001");
 
     Check("rainbows: only where 4 fields are a known number of frames",
         RainbowFilter.StepFor(pal, palDbl) == 4 && RainbowFilter.StepFor(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null)) == 2

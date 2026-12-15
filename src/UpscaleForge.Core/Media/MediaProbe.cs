@@ -25,6 +25,8 @@ public sealed class MediaInfo
     public double Fps { get; set; } = 25;
     /// <summary>ffprobe's r_frame_rate (the field or base rate); differs from <see cref="FrameRate"/> for soft telecine.</summary>
     public string RFrameRate { get; set; } = "";
+    /// <summary>The rate came from the MKV's frame count tags, because ffprobe reported the field rate (see MediaProbe).</summary>
+    public bool RateFromTags { get; set; }
     public double Duration { get; set; }
     public long FrameCountEstimate { get; set; }
     public string PixFmt { get; set; } = "";
@@ -147,6 +149,12 @@ public static class MediaProbe
                             (info.FrameRate, info.Fps, info.FrameCountEstimate) = ("24000/1001", 24000 / 1001.0, film.Frames);
                             if (info.Duration <= 0) info.Duration = film.Seconds;
                         }
+                        else if (FrameRateFromTags(info.Fps, s) is { } tagged)
+                        {
+                            (info.FrameRate, info.Fps, info.FrameCountEstimate) = (tagged.Rate, tagged.Fps, tagged.Frames);
+                            info.RateFromTags = true;
+                            if (info.Duration <= 0) info.Duration = tagged.Seconds;
+                        }
                         break;
                     case "audio":
                         info.AudioCodecs.Add(codec);
@@ -181,7 +189,33 @@ public static class MediaProbe
     static (long Frames, double Seconds)? SoftTelecineFromTags(string codec, string rRate, JsonElement s)
     {
         if (codec is not ("mpeg2video" or "mpeg1video") || Rate(rRate) is not { } r || Math.Abs(r - 30000 / 1001.0) > 0.01
-            || !s.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object) return null;
+            || TagCount(s) is not { } t) return null;
+        return Math.Abs(t.Frames / t.Seconds - 24000 / 1001.0) < 0.05 ? t : null;
+    }
+
+    static readonly (string Rate, double Fps)[] StandardRates =
+        [("24000/1001", 24000 / 1001.0), ("24/1", 24), ("25/1", 25), ("30000/1001", 30000 / 1001.0), ("30/1", 30),
+         ("50/1", 50), ("60000/1001", 60000 / 1001.0), ("60/1", 60)];
+
+    /// <summary>
+    /// An MKV remux whose timestamps make ffprobe report the field rate (WKRP's DVD remux: 59.94 for 29.97 interlaced
+    /// frames, 1798 frames a minute). The muxer's statistics tags count the frames; when they average half the reported
+    /// rate and land on a standard rate, that is the frame rate. Without this the output is padded to twice the frames.
+    /// </summary>
+    static (string Rate, double Fps, long Frames, double Seconds)? FrameRateFromTags(double reported, JsonElement s)
+    {
+        if (reported <= 0 || TagCount(s) is not { } t) return null;
+        double tagged = t.Frames / t.Seconds;
+        if (Math.Abs(reported / tagged - 2) > 0.02) return null;
+        foreach (var (rate, fps) in StandardRates)
+            if (Math.Abs(tagged - fps) < 0.05) return (rate, fps, t.Frames, t.Seconds);
+        return null;
+    }
+
+    /// <summary>The frame count and duration from mkvmerge's statistics tags, or null when they are missing.</summary>
+    static (long Frames, double Seconds)? TagCount(JsonElement s)
+    {
+        if (!s.TryGetProperty("tags", out var tags) || tags.ValueKind != JsonValueKind.Object) return null;
         string? frames = null, duration = null;
         foreach (var t in tags.EnumerateObject())
         {
@@ -192,7 +226,7 @@ public static class MediaProbe
         }
         if (!long.TryParse(frames, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) || n <= 0
             || !TimeSpan.TryParse(duration?.Length > 16 ? duration[..16] : duration, CultureInfo.InvariantCulture, out var d) || d.TotalSeconds <= 0) return null;
-        return Math.Abs(n / d.TotalSeconds - 24000 / 1001.0) < 0.05 ? (n, d.TotalSeconds) : null;
+        return (n, d.TotalSeconds);
     }
 
     static int Rotation(JsonElement s)
