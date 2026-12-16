@@ -45,6 +45,7 @@ public partial class UpscaleViewModel : ObservableObject
         _tta = _engine.Tta;
         _fp16 = _engine.Fp16;
         _steady = _engine.Steady;
+        _matchColours = _engine.MatchColours;
         _steps = _engine.Steps;
         _selectedCodec = Codecs.First(c => c.Codec == _output.VideoCodec);
         _selectedImageFormat = _output.ImageFormat;
@@ -315,6 +316,7 @@ public partial class UpscaleViewModel : ObservableObject
     [ObservableProperty] private bool _hasNoise;
     [ObservableProperty] private bool _fp16;
     [ObservableProperty] private bool _steady;
+    [ObservableProperty] private bool _matchColours;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNcnn), nameof(CanPickScale), nameof(ResolutionHint))]
     private bool _isTorch;
@@ -373,6 +375,7 @@ public partial class UpscaleViewModel : ObservableObject
     partial void OnTtaChanged(bool value) => _engine.Tta = value;
     partial void OnFp16Changed(bool value) => _engine.Fp16 = value;
     partial void OnSteadyChanged(bool value) => _engine.Steady = value;
+    partial void OnMatchColoursChanged(bool value) => _engine.MatchColours = value;
     partial void OnStepsChanged(int value) => _engine.Steps = Math.Max(0, value);
 
     /// <summary>Selects the PyTorch engine with a model from the Models tab.</summary>

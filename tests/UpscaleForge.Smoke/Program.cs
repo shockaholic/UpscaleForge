@@ -9,7 +9,7 @@ using UpscaleForge.Core.Tools;
 //   --selftest                         checks that need no tools
 //   --install [id...]                  installs every tool, or only the given ids (prints PASS/FAIL per tool)
 //   --upscale <input> key=value...     runs one file through the real pipeline (prints DONE or FAILED)
-//        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1 steady=0
+//        engine=RealEsrgan|RealCugan|Waifu2x|PyTorch model=... scale=2 noise=-1 gpu=auto|cpu|0 tile=0 fp16=1 steady=0 colours=1
 //        (PyTorch: model = a file in the Models folder; the scale comes from the model)
 //        codec=ProRes422HQ|ProRes4444|FFV1|HevcLossless container=Mkv|Mov format=Png|Webp|Jpg chunk=0 out=<folder>
 //        interp=Rife|Cain|Dain imodel=rife-v4.6 mult=2 iskip=1 (interpolate only) igpu=auto|cpu
@@ -690,6 +690,7 @@ static async Task<int> UpscaleAsync(string input, string[] opts)
         Tta = Get("tta", "0") == "1",
         Fp16 = Get("fp16", "1") == "1",
         Steady = Get("steady", "0") == "1",
+        MatchColours = Get("colours", "1") == "1",
         Steps = int.Parse(Get("steps", "0")),
     };
     engine.Model = Get("model", EngineCatalog.Get(engine.Engine).Models.FirstOrDefault()?.Id ?? "");

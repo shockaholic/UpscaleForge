@@ -27,6 +27,8 @@ public sealed class EngineSettings
     /// (uf_torch_worker.py Steadier), which calms the shimmer of DVD noise. Moving areas and cuts are left alone.
     /// </summary>
     public bool Steady { get; set; }
+    /// <summary>PyTorch: give the upscaled picture the source's broad colours (uf_torch_worker.py ColourMatcher).</summary>
+    public bool MatchColours { get; set; } = true;
     /// <summary>SUPIR only: sampling steps; 0 = its default (50).</summary>
     public int Steps { get; set; }
 }

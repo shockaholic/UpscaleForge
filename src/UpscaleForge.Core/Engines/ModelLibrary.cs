@@ -214,6 +214,7 @@ public static class TorchWorker
         "--tile", Math.Max(0, s.TileSize).ToString(),
         "--fp16", s.Fp16 ? "1" : "0",
         "--steady", s.Steady ? "1" : "0",
+        "--colour", s.MatchColours ? "1" : "0",
         "--device", s.Gpu == "cpu" ? "cpu" : Hardware.SystemHardware.TorchDevice,
     ]);
 

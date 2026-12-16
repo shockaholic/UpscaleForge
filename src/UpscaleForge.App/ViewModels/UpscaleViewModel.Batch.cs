@@ -273,6 +273,7 @@ public partial class UpscaleViewModel
         _tta = _engine.Tta; OnPropertyChanged(nameof(Tta));
         _fp16 = _engine.Fp16; OnPropertyChanged(nameof(Fp16));
         _steady = _engine.Steady; OnPropertyChanged(nameof(Steady));
+        _matchColours = _engine.MatchColours; OnPropertyChanged(nameof(MatchColours));
         _steps = _engine.Steps; OnPropertyChanged(nameof(Steps));
         RebuildEngineOptions();
         OnPropertyChanged(nameof(EngineDescription));

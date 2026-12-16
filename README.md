@@ -224,6 +224,11 @@ The models list shows them as "TemporalSPANv2, 2x, 5 frames".
   six times the biggest change of the eight frames before (cartoons hold each drawing for two or more frames).
 - Videos stream through one worker as usual; with frame interpolation (chunk folders) each chunk starts afresh.
 
+**Match source colors** (PyTorch, on by default) undoes the tint a model adds. Models pick up small color shifts from
+their training pictures; one took 2.8 / 1.4 / 1.8 levels of 255 off red / green / blue, which turns greys and skin
+yellow-green. The upscaled frame is averaged down to source size, and its difference from the source, blurred over about
+12 pixels, is added back. Detail and edges stay the model's own. Untick it for models that are meant to change colors.
+
 **Steady still areas** (PyTorch, videos) blends each upscaled frame with up to 2 frames before and after, only where
 that part of the picture stands still (a 5×5 average of the difference: full weight when it is the same, none from
 3 levels of 255 up). It calms the shimmer of DVD noise, which an upscaler draws a little differently on every frame;
@@ -442,12 +447,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.17.0 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.17.1 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.0 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.0 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.1 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.1 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

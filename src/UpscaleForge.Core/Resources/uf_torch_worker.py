@@ -3,7 +3,7 @@ UpscaleForge PyTorch worker: runs any spandrel-supported model (OpenModelDB) on 
 CUDA (NVIDIA, Windows) or MPS (Apple Silicon).
 
   --info MODEL                      print the model's properties as one JSON line and exit
-  --model MODEL --width W --height H [--tile N] [--fp16 0|1] [--device cuda|mps|cpu] [--steady 0|1]
+  --model MODEL --width W --height H [--tile N] [--fp16 0|1] [--device cuda|mps|cpu] [--steady 0|1] [--colour 0|1]
                                     read raw rgb48le frames (W*H*6 bytes each) from stdin until EOF and write
                                     the upscaled rgb48le frames to stdout. Progress and errors go to stderr.
 
@@ -337,6 +337,41 @@ class Upscaler:
         return out
 
 
+class ColourMatcher:
+    """
+    Gives the upscaled picture the source's colours. Trained models drift: one made from another upscaler's output took
+    2.8 / 1.4 / 1.8 levels off red / green / blue, a yellow-green tint on greys and skin. Only the broad colour is
+    corrected: the output is averaged down to source size, and its difference from the source, blurred over about
+    SIGMA source pixels, is added back. The model's detail, edges and noise removal stay as they are.
+    """
+
+    SIGMA = 12.0
+
+    def __init__(self):
+        self.kernel = None
+
+    def _blur(self, d):
+        # The difference is smooth after this, so a quarter of the size is plenty and quick.
+        h, w = d.shape[-2:]
+        small = F.interpolate(d, (max(1, h // 4), max(1, w // 4)), mode="area")
+        r = max(1, round(self.SIGMA / 4 * 2.5))
+        if self.kernel is None:
+            t = torch.arange(-r, r + 1, device=d.device, dtype=torch.float32)
+            k = torch.exp(-0.5 * (t / (self.SIGMA / 4)) ** 2)
+            self.kernel = k / k.sum()
+        k = self.kernel
+        small = F.pad(small, (r, r, r, r), mode="replicate")
+        small = F.conv2d(small, k.view(1, 1, 1, -1).expand(3, 1, 1, -1), groups=3)
+        return F.conv2d(small, k.view(1, 1, -1, 1).expand(3, 1, -1, 1), groups=3)
+
+    @torch.inference_mode()
+    def match(self, x, y):
+        """x: the source frame (1, 3, H, W); y: its upscaled frame."""
+        x, y = x.float(), y.float().clamp(0, 1)
+        low = self._blur(x - F.interpolate(y, x.shape[-2:], mode="area"))
+        return y + F.interpolate(low, y.shape[-2:], mode="bilinear", align_corners=False)
+
+
 class Steadier:
     """
     Calms frame-to-frame shimmer (DVD/MPEG noise that each frame's upscale draws a little differently) where the
@@ -551,9 +586,13 @@ def stream(args):
     if steady:
         log("NOTE steadying still areas (frames are blended with up to 2 neighbours where nothing moves)")
 
-    def emit(y):
-        """Hands an upscaled frame on (through the steadier when it is on)."""
+    colour = ColourMatcher() if args.colour else None
+
+    def emit(x, y):
+        """Hands frame x's upscaled frame y on (through the colour match and the steadier when they are on)."""
         nonlocal n
+        if colour:
+            y = colour.match(x, y)
         for z in (steady.push(y) if steady else [y]):
             outq.put(to_bytes(z))
             n += 1
@@ -569,10 +608,10 @@ def stream(args):
             ts.add(got, to_tensor(frame, w, h, device, up.dtype))
             got += 1
             while made + ts.half < got:  # frame `made` has all the later neighbours it needs
-                emit(ts.run(made, got))
+                emit(ts.frames[made], ts.run(made, got))
                 made += 1
         while made < got:  # the last frames: their later neighbours are repeats of the last frame
-            emit(ts.run(made, got))
+            emit(ts.frames[made], ts.run(made, got))
             made += 1
     else:
         while True:
@@ -580,7 +619,8 @@ def stream(args):
             if frame is None:
                 break
             with torch.inference_mode():
-                emit(up.upscale(to_tensor(frame, w, h, device, up.dtype)))
+                x = to_tensor(frame, w, h, device, up.dtype)
+                emit(x, up.upscale(x))
     if steady:
         for z in steady.flush():
             outq.put(to_bytes(z))
@@ -600,6 +640,7 @@ def main():
     ap.add_argument("--fp16", type=int, default=1)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--steady", type=int, default=0, help="1 = calm shimmer in still areas (videos)")
+    ap.add_argument("--colour", type=int, default=0, help="1 = keep the source's colours")
     args = ap.parse_args()
     if args.info:
         info(args.info)

@@ -256,6 +256,8 @@
                     </Grid>
                     <CheckBox Content="TTA mode (8x slower, slightly cleaner)" IsChecked="{Binding Tta}" IsVisible="{Binding IsNcnn}" />
                     <CheckBox Content="Half precision (fp16, about 2x faster; ignored by models that need fp32)" IsChecked="{Binding Fp16}" IsVisible="{Binding IsTorch}" />
+                    <CheckBox Content="Match source colors (undoes any tint the model adds)" IsChecked="{Binding MatchColours}" IsVisible="{Binding IsTorch}"
+                              ToolTip.Tip="Corrects broad color and brightness back to the source and keeps the model's detail. Untick it for models that are meant to change colors." />
                     <CheckBox Content="Steady still areas (videos: calms DVD noise shimmer where nothing moves)" IsChecked="{Binding Steady}" IsVisible="{Binding IsTorch}"
                               ToolTip.Tip="Each upscaled frame is blended with up to 2 frames before and after, only where that part of the picture stands still. Moving things and scene cuts are left alone." />
                     </StackPanel>
