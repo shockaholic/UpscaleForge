@@ -106,7 +106,39 @@ public static class MediaProbe
         if (!r.Success) throw new InvalidOperationException("ffprobe could not read the file:\n" + r.Output.Trim());
         // stdout (the JSON) comes first; decoder warnings some DVDs cause ("ignoring pic cod ext") follow it.
         var json = r.Output[r.Output.IndexOf('{')..(r.Output.LastIndexOf('}') + 1)];
-        return Parse(path, json);
+        var info = Parse(path, json);
+        // The same MKV misreading as FrameRateFromTags corrects, in files without the muxer's tags: count the frames instead.
+        if (info is { RateFromTags: false, VideoCodec: "mpeg2video", Duration: > 0 } && info.FormatName.StartsWith("matroska")
+            && info.FrameRate.Split('/') is not [_, "1" or "1001"] && await MeasureFpsAsync(path, 0, ct) is { } real
+            && Math.Abs(info.Fps / real - 2) < 0.02 && StandardRates.FirstOrDefault(r => Math.Abs(r.Fps - real) < 0.1) is { Rate: not null } std)
+        {
+            (info.FrameRate, info.Fps, info.RateFromTags) = (std.Rate, std.Fps, true);
+            info.FrameCountEstimate = (long)Math.Round(info.Duration * std.Fps);
+        }
+        return info;
+    }
+
+    /// <summary>Frames per second counted over 20 seconds from <paramref name="start"/>, whatever the headers say (null when it cannot be told).</summary>
+    public static async Task<double?> MeasureFpsAsync(string path, double start, CancellationToken ct = default)
+    {
+        if (ToolManager.FFprobePath() is not { } ffprobe) return null;
+        var r = await ProcessRunner.CaptureAsync(new()
+        {
+            FileName = ffprobe,
+            Args = ["-v", "error", "-select_streams", "v:0", "-read_intervals", $"{Math.Max(0, start).ToString("0.###", CultureInfo.InvariantCulture)}%+20",
+                "-show_entries", "packet=pts_time", "-of", "csv=p=0", path],
+        }, ct, 60_000);
+        return CountFps(r.Output);
+    }
+
+    /// <summary>The rate of a list of timestamps, one per line. Out-of-order ones (B-frames) are fine.</summary>
+    public static double? CountFps(string lines)
+    {
+        var t = lines.Split('\n').Select(l => double.TryParse(l.Trim().TrimEnd(','), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : double.NaN)
+            .Where(v => !double.IsNaN(v)).ToList();
+        if (t.Count < 48) return null;
+        double span = t.Max() - t.Min();
+        return span > 1 ? (t.Count - 1) / span : null;
     }
 
     public static MediaInfo Parse(string path, string json)

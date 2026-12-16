@@ -246,7 +246,7 @@ public partial class UpscaleViewModel : ObservableObject
             try
             {
                 var scan = await Task.Run(() => ScanAnalysis.AnalyzeAsync(info));
-                item.Info = $"{info.Summary} · {scan.Label}" + (scan.Cleanup is { Any: true } c ? " · " + c.Summary : "")
+                item.Info = $"{info.Summary} · {scan.SourceLabel}, {scan.Label}" + (scan.RateWarning is null ? "" : " · frame rate warning") + (scan.Cleanup is { Any: true } c ? " · " + c.Summary : "")
                     + (scan.Shimmer is { Steady: true } s ? " · " + s.Summary : "");
                 return scan;
             }
@@ -540,11 +540,12 @@ public partial class UpscaleViewModel : ObservableObject
 
     public string FieldsHint => SelectedFields?.Mode switch
     {
-        FieldMode.Auto => "Videos are checked first: interlaced ones are deinterlaced to double rate (50 / 59.94 fps), telecined ones get inverse telecine (23.976 fps), progressive ones are left alone.",
+        FieldMode.Auto => "Videos are checked first: interlaced ones are deinterlaced to double rate (50 / 59.94 fps), telecined film gets inverse telecine (23.976 fps), mixed shows follow their larger part, and frames stored twice or more are removed. Clean progressive video is left alone.",
         FieldMode.Off => "Frames are upscaled as decoded; interlaced video keeps its combing.",
         FieldMode.Deinterlace => "bwdif, one frame per frame: the frame rate stays the same, half the motion samples are dropped.",
         FieldMode.DeinterlaceDouble => "bwdif, one frame per field (50 / 59.94 fps): smooth motion like QTGMC, twice the frames to upscale.",
         FieldMode.InverseTelecine => "fieldmatch + decimate (like TIVTC / VIVTC): 29.97 fps telecined film back to its 23.976 film frames.",
+        FieldMode.RemoveRepeats => "For film or video that was converted to a higher frame rate by repeating frames: drops the repeats, so there is less to upscale.",
         _ => "",
     };
 

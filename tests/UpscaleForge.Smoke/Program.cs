@@ -77,7 +77,7 @@ if (args.Length > 1 && args[0] == "--scan")
     {
         var m = await MediaProbe.ProbeAsync(f);
         var r = await ScanAnalysis.AnalyzeAsync(m);
-        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}" + (r.Cleanup is { } c ? $" | CLEANUP rainbows={c.Rainbows} ({c.RainbowShare * 1000:0.00}/1000) blends={c.Blends} ({c.BlendShare:P1})" : "") + (r.Shimmer is { } s ? $" | SHIMMER steady={s.Steady} level={s.Level:0.00} still={s.StillShare:P0}" : ""));
+        Console.WriteLine($"SCAN {r.Type} {(r.TopFieldFirst ? "tff" : "bff")} {FieldProcessing.Recommend(r, m)} | {r.SourceLabel} | repeats={r.Repeats}{(r.RateWarning is { } w ? $" | RATE {w}" : "")} | {Path.GetFileName(f)}: {r.Label} | {r.Detail}" + (r.Cleanup is { } c ? $" | CLEANUP rainbows={c.Rainbows} ({c.RainbowShare * 1000:0.00}/1000) blends={c.Blends} ({c.BlendShare:P1})" : "") + (r.Shimmer is { } s ? $" | SHIMMER steady={s.Steady} level={s.Level:0.00} still={s.StillShare:P0}" : ""));
     }
     return 0;
 }
@@ -343,12 +343,47 @@ static int SelfTest()
     }
     var rnd = new Random(5);
     Check("fields: the 3:2 beat is found field by field; motion or scattered quiet fields are not film",
-        ScanAnalysis.FilmCadence(Fields(400, (i, p) => i % 5 == (p == 0 ? 1 : 3)))
-        && !ScanAnalysis.FilmCadence(Fields(400, (i, p) => false))
-        && !ScanAnalysis.FilmCadence(Fields(400, (i, p) => rnd.Next(5) == 0))
-        && !ScanAnalysis.FilmCadence(Fields(25, (i, p) => i % 5 == 1))             // too few windows to tell
-        && ScanAnalysis.Classify([Frames("T", 400)], "tt", [true]).Type == ScanType.Telecined
-        && ScanAnalysis.Classify([Frames("T", 400), Frames("T", 400)], "tt", [true, false]).Type == ScanType.Mixed);
+        ScanAnalysis.FilmBeat(Fields(240, (i, p) => i % 5 == (p == 0 ? 1 : 3))) < 0.1
+        && ScanAnalysis.FilmBeat(Fields(240, (i, p) => false)) > 0.95
+        && ScanAnalysis.FilmBeat(Fields(240, (i, p) => rnd.Next(10) == 0)) > 0.91
+        && ScanAnalysis.FilmBeat(Fields(240, (i, p) => i % 5 == 1), anyOffset: true) < 0.1     // whole frames repeated
+        && ScanAnalysis.FilmBeat(Fields(60, (i, p) => i % 5 == 1)) is null                     // too few blocks to tell
+        && ScanAnalysis.FilmBeat(Fields(240, (i, p) => true)) is null                          // nothing moves
+        && ScanAnalysis.Classify([Frames("T", 240)], "tt", [0.5]).Type == ScanType.Telecined
+        && ScanAnalysis.Classify([Frames("T", 240)], "tt", [0.97]).Type == ScanType.Interlaced);
+    ScanReport Film(int film, int tape, int unclear = 0) => ScanAnalysis.Classify(
+        Enumerable.Repeat((IReadOnlyList<FieldSample>)Frames("T", 240), film + tape + unclear).ToList(), "tt",
+        Enumerable.Repeat((double?)0.5, film).Concat(Enumerable.Repeat((double?)0.97, tape)).Concat(Enumerable.Repeat((double?)0.89, unclear)).ToList());
+    var ntscRate = new MediaInfo { Fps = 30000 / 1001.0 };
+    Check("fields: a mixed show follows its larger part, and unclear sections count for neither",
+        Film(1, 11) is { Type: ScanType.Mixed } tape1 && FieldProcessing.Recommend(tape1, ntscRate) == FieldMode.DeinterlaceDouble
+        && Film(9, 3) is { Type: ScanType.Mixed } film1 && FieldProcessing.Recommend(film1, ntscRate) == FieldMode.InverseTelecine
+        && Film(8, 0, 4) is { Type: ScanType.Telecined, Confidence: < 0.85 and > 0.6 }
+        && ScanAnalysis.SectionBeat(Fields(240, (i, p) => i % 5 == 1), combed: false) < 0.1
+        && ScanAnalysis.SectionBeat(Fields(240, (i, p) => i % 5 == 1), combed: true) > 0.4
+        && ScanAnalysis.Classify([.. Enumerable.Repeat(Frames("P", 240), 12)], "", [0.2, .. Enumerable.Repeat((double?)1, 11)]).Type == ScanType.Progressive
+        && ScanAnalysis.Classify([.. Enumerable.Repeat(Frames("P", 240), 12)], "", [.. Enumerable.Repeat((double?)0.2, 12)]).Type == ScanType.Telecined
+        && Film(0, 12) is { Type: ScanType.Interlaced, Confidence: 1 });
+    byte[] Pictures(int n, Func<int, bool> repeat)
+    {
+        int size = ScanAnalysis.CadenceW * ScanAnalysis.CadenceH, v = 0;
+        var data = new byte[n * size];
+        for (int i = 0; i < n; i++) { if (i > 0 && !repeat(i)) v = (v + 10) % 400; Array.Fill(data, (byte)(v < 200 ? v : 400 - v), i * size, size); }
+        return data;
+    }
+    RepeatPattern Repeats(Func<int, bool> repeat) => ScanAnalysis.Agree(ScanAnalysis.FindRepeats(Pictures(240, repeat)));
+    var p60 = new MediaInfo { Fps = 60000 / 1001.0, FrameRate = "60000/1001", Duration = 10, FrameCountEstimate = 599 };
+    var removed = FieldProcessing.Plan(FieldMode.Auto, p60, new ScanReport(ScanType.Progressive, true, "") { Repeats = RepeatPattern.ThreeTwo });
+    Check("repeats: film stored 3 + 2 times and doubled frames are told from real motion, and the rate follows",
+        Repeats(i => i % 5 is 1 or 2 or 4) == RepeatPattern.ThreeTwo && Repeats(i => i % 2 == 1) == RepeatPattern.Pairs
+        && Repeats(i => i % 5 == 2) == RepeatPattern.OneInFive
+        && Repeats(i => (i + i / 60) % 5 is 1 or 2 or 4) == RepeatPattern.ThreeTwo      // a beat that slips
+        && Repeats(i => i % 6 != 0) == RepeatPattern.None                              // held drawings fit any pattern
+        && Repeats(i => false) == RepeatPattern.None && Repeats(i => rnd.Next(2) == 0) == RepeatPattern.None && Repeats(i => true) == RepeatPattern.None
+        && removed.Mode == FieldMode.RemoveRepeats && FieldProcessing.Apply(p60, removed) is { FrameRate: "24000/1001", FrameCountEstimate: 240 });
+    Check("rate: counted from timestamps in any order",
+        MediaProbe.CountFps(string.Join('\n', Enumerable.Range(0, 300).Select(i => ((i ^ 1) * 1001 / 30000.0).ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)))) is > 29.9 and < 30.05
+        && MediaProbe.CountFps("0.0\n1.0") is null);
     double RainbowShare(Func<int, float> colour)
     {
         const int w = 64, h = 64;
@@ -376,7 +411,7 @@ static int SelfTest()
     Check("fields: filters and the rate after them",
         dbl.Filter == "bwdif=mode=send_field:parity=tff:deint=all"
         && FieldProcessing.Apply(ntsc, dbl) is { FrameRate: "60000/1001", FrameCountEstimate: 599, FieldOrder: "progressive" }
-        && ivtc.Filter == "fieldmatch=order=tff:combmatch=full,bwdif=mode=send_frame:parity=tff:deint=interlaced,decimate"
+        && ivtc.Filter == "fps=30000/1001,fieldmatch=order=tff:combmatch=full,bwdif=mode=send_frame:parity=tff:deint=interlaced,decimate"
         && FieldProcessing.Apply(ntsc, ivtc) is { FrameRate: "24000/1001", FrameCountEstimate: 240 }
         && palDbl is { Mode: FieldMode.DeinterlaceDouble, Filter: "bwdif=mode=send_field:parity=bff:deint=all" }
         && FieldProcessing.Apply(pal, palDbl).FrameRate == "50/1"
@@ -406,7 +441,7 @@ static int SelfTest()
         && moving.StillShare == 0 && !moving.Steady
         && ShimmerScan.Applies(ntsc) && ShimmerScan.Applies(pal) && !ShimmerScan.Applies(new MediaInfo { Width = 1920, Height = 1080 })
         && ShimmerScan.Filter(pal, new ScanReport(ScanType.Interlaced, false, "")) == "bwdif=mode=send_frame:parity=bff:deint=all"
-        && ShimmerScan.Filter(ntsc, new ScanReport(ScanType.Telecined, true, ""))!.StartsWith("fieldmatch")
+        && ShimmerScan.Filter(ntsc, new ScanReport(ScanType.Telecined, true, ""))!.Contains("fieldmatch")
         && ShimmerScan.Filter(ntsc, new ScanReport(ScanType.Progressive, true, "")) is null);
     bool palIvtcRefused;
     try { FieldProcessing.Plan(FieldMode.InverseTelecine, pal, null); palIvtcRefused = false; } catch (InvalidOperationException) { palIvtcRefused = true; }

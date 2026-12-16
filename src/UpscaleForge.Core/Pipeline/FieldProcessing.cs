@@ -4,12 +4,14 @@ using UpscaleForge.Core.Media;
 namespace UpscaleForge.Core.Pipeline;
 
 /// <summary>What happens to interlaced or telecined video before it is upscaled.</summary>
-public enum FieldMode { Auto, Off, Deinterlace, DeinterlaceDouble, InverseTelecine }
+public enum FieldMode { Auto, Off, Deinterlace, DeinterlaceDouble, InverseTelecine, RemoveRepeats }
 
 /// <summary>The field handling a job uses: the resolved mode, the field order and the FFmpeg filter (null = none).</summary>
 public sealed record FieldPlan(FieldMode Mode, bool TopFieldFirst, string? Filter, string Describe)
 {
     public static readonly FieldPlan None = new(FieldMode.Off, true, null, "");
+    /// <summary>The frame rate after the filter, as a fraction of the source's.</summary>
+    public (int Num, int Den) Rate { get; init; } = (1, 1);
 }
 
 /// <summary>
@@ -31,6 +33,7 @@ public static class FieldProcessing
         (FieldMode.Deinterlace, "Deinterlace (same frame rate)"),
         (FieldMode.DeinterlaceDouble, "Deinterlace (double rate)"),
         (FieldMode.InverseTelecine, "Inverse telecine (to 23.976)"),
+        (FieldMode.RemoveRepeats, "Remove repeated frames"),
     ];
 
     public static string Label(FieldMode m) => Options.First(o => o.Mode == m).Label;
@@ -39,6 +42,9 @@ public static class FieldProcessing
     public static FieldMode Recommend(ScanReport scan, MediaInfo src) => scan.Type switch
     {
         ScanType.Interlaced => FieldMode.DeinterlaceDouble,
+        // Mostly tape: inverse telecine would drop every fifth picture of the tape parts, which then move in jerks.
+        ScanType.Mixed when scan.FilmShare < 0.5 => FieldMode.DeinterlaceDouble,
+        _ when scan.Repeats != RepeatPattern.None => FieldMode.RemoveRepeats,
         ScanType.Telecined or ScanType.Mixed => CanInverseTelecine(src) ? FieldMode.InverseTelecine : FieldMode.DeinterlaceDouble,
         _ => FieldMode.Off,
     };
@@ -56,6 +62,7 @@ public static class FieldProcessing
         if (mode == FieldMode.Auto) mode = scan is null ? FieldMode.Off : Recommend(scan, src);
         if (mode == FieldMode.InverseTelecine && !CanInverseTelecine(src))
             throw new InvalidOperationException($"Inverse telecine needs 29.97 or 30 fps video; this source is {src.Fps:0.###} fps. Use Deinterlace instead.");
+        if (mode == FieldMode.RemoveRepeats) return RepeatPlan(src, scan?.Repeats ?? RepeatPattern.None);
         string parity = tff ? "tff" : "bff";
         string order = tff ? "top field first" : "bottom field first";
         return mode switch
@@ -63,24 +70,41 @@ public static class FieldProcessing
             FieldMode.Deinterlace => new(mode, tff, $"bwdif=mode=send_frame:parity={parity}:deint=all",
                 $"deinterlacing with bwdif ({order}), {src.Fps:0.###} fps"),
             FieldMode.DeinterlaceDouble => new(mode, tff, $"bwdif=mode=send_field:parity={parity}:deint=all",
-                $"deinterlacing with bwdif ({order}) to double rate, {src.Fps:0.###} -> {src.Fps * 2:0.###} fps"),
+                $"deinterlacing with bwdif ({order}) to double rate, {src.Fps:0.###} -> {src.Fps * 2:0.###} fps") { Rate = (2, 1) },
             FieldMode.InverseTelecine => new(mode, tff,
-                $"fieldmatch=order={parity}:combmatch=full,bwdif=mode=send_frame:parity={parity}:deint=interlaced,decimate",
-                $"inverse telecine with fieldmatch + decimate ({order}), {src.Fps:0.###} -> {src.Fps * 4 / 5:0.###} fps"),
+                $"{Steady(src)}fieldmatch=order={parity}:combmatch=full,bwdif=mode=send_frame:parity={parity}:deint=interlaced,decimate",
+                $"inverse telecine with fieldmatch + decimate ({order}), {src.Fps:0.###} -> {src.Fps * 4 / 5:0.###} fps") { Rate = (4, 5) },
             _ => FieldPlan.None,
         };
+    }
+
+    /// <summary>
+    /// decimate counts frames and ignores their times. DVDs that switch between real and flagged pulldown hold 24 frames a
+    /// second in places, where it would drop real ones and leave the video minutes shorter than the audio. A steady rate
+    /// first repeats a frame where the flags did, and those repeats are what it then drops.
+    /// </summary>
+    static string Steady(MediaInfo src) => $"fps={src.FrameRate},";
+
+    /// <summary>
+    /// Drops whole repeated frames. Film stored 3 + 2 times at 59.94 fps is woven back into 29.97 fps fields first: that is
+    /// ordinary telecined video, whose inverse telecine also follows the beat where an edit shifts it. At 29.97 fps one
+    /// frame in five goes, and frames stored twice are halved.
+    /// </summary>
+    static FieldPlan RepeatPlan(MediaInfo src, RepeatPattern pattern)
+    {
+        string To(int num, int den) => $"removing repeated frames, {src.Fps:0.###} -> {src.Fps * num / den:0.###} fps";
+        if (pattern == RepeatPattern.ThreeTwo)
+            return new(FieldMode.RemoveRepeats, true, Steady(src) + "interlace=scan=tff:lowpass=off,fieldmatch=order=tff:combmatch=full,decimate", To(2, 5)) { Rate = (2, 5) };
+        if (pattern == RepeatPattern.OneInFive || pattern == RepeatPattern.None && CanInverseTelecine(src))
+            return new(FieldMode.RemoveRepeats, true, Steady(src) + "decimate", To(4, 5)) { Rate = (4, 5) };
+        return new(FieldMode.RemoveRepeats, true, Steady(src) + "decimate=cycle=2", To(1, 2)) { Rate = (1, 2) };
     }
 
     /// <summary>The source as the engines see it after the plan: progressive, at the new frame rate and frame count.</summary>
     public static MediaInfo Apply(MediaInfo src, FieldPlan plan)
     {
         if (plan.Filter is null) return src;
-        var (num, den) = plan.Mode switch
-        {
-            FieldMode.DeinterlaceDouble => (2, 1),
-            FieldMode.InverseTelecine => (4, 5),
-            _ => (1, 1),
-        };
+        var (num, den) = plan.Rate;
         var m = src.Copy();
         m.FrameRate = MultiplyRate(src.FrameRate, num, den);
         m.Fps = src.Fps * num / den;
@@ -112,7 +136,12 @@ public static class FieldProcessing
         try { scan = await ScanAnalysis.AnalyzeAsync(src, ct); }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log("Scan analysis failed: " + ex.Message); }
-        if (scan is not null) log($"Scan type: {scan.Label} ({scan.Detail}).");
+        if (scan is not null)
+        {
+            log($"Source: {scan.SourceLabel}.");
+            log($"Scan type: {scan.Label} ({scan.Detail}).");
+            if (scan.RateWarning is { } w) log($"Warning: {w}. Check that the result stays in sync.");
+        }
         var plan = Plan(mode, src, scan);
         log(plan.Filter is null ? "Fields: none processed." : $"Fields: {plan.Describe}.");
         return plan;

@@ -93,7 +93,8 @@ The **Upscale** tab follows Waifu2x-Extension-GUI's layout:
   the same size. The size is added to the file name (`name_realesrgan-av3-x3_1440x1080.mkv`) and saved in presets.
 - **Fields** (videos): *Auto* checks each video and deinterlaces interlaced ones (to 50 / 59.94 fps) or inverse
   telecines telecined film (to 23.976 fps) before upscaling; or pick a mode yourself
-  (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected.
+  (see [Interlaced and telecined video](#interlaced-and-telecined-video)). The queue shows what was detected, in plain
+  words first: *Film or film-style*, *Videotape or interlaced video*, *Mostly film* / *Mostly videotape*, or *Not sure*.
 - **Remove rainbows** (PAL videos, set by the scan): cancels the false colours that shimmer on fine detail of PAL DVDs
   made from NTSC tapes. See [Rainbows](#rainbows).
 - **Remove blended frames** (PAL videos, set by the scan): keeps the clean field of each frame of PAL DVDs converted from
@@ -316,7 +317,9 @@ checked first, and the **Fields** setting decides what happens before upscaling:
 | Progressive | whole frames | nothing |
 | Interlaced (top / bottom field first) | camcorder, broadcast and most DVD video: two fields per frame, 1/50 or 1/60 s apart | deinterlaces to double rate: 50 / 59.94 fps |
 | Telecined (3:2 pulldown) | 23.976 fps film or anime made into 29.97 fps by repeating fields | inverse telecine: back to the 23.976 film frames |
-| Mixed | telecined film with interlaced video parts | inverse telecine; leftover combed frames are deinterlaced |
+| Mixed, at least half film | telecined film with interlaced video parts | inverse telecine; leftover combed frames are deinterlaced |
+| Mixed, mostly videotape | a tape show with film parts, such as a filmed opening | deinterlaces to double rate, so the tape parts stay smooth |
+| Repeated frames | film or video converted to 29.97, 59.94 or 119.88 fps by repeating whole frames | drops the repeats: back to 23.976, or half the rate |
 | Soft telecine | DVD film stored at 23.976 with repeat-field flags | nothing: FFmpeg decodes the film frames |
 
 MKV remuxes of soft-telecined DVDs (MakeMKV, mkvmerge) report 29.97 fps, because each frame keeps the length its
@@ -326,14 +329,21 @@ Some remuxes of interlaced video go the other way: their timestamps read as 59.9
 tags count half the reported rate, the tags' rate is used, so deinterlacing to one frame per field gives 59.94 fps,
 not 119.88 with every frame shown twice.
 
-Detection runs FFmpeg's `idet` filter on 400 frames at five points of the file (the whole file when it is under a
-minute), and is cached per file. Telecine shows up as a field repeated on 2 of every 5 frames. Film grain can hide
-those repeats from `idet`, so 29.97 fps video is also compared field by field: in telecined film each field nearly
-repeats the previous field of its kind once in every 5 frames, always on the same beat, which interlaced video
-never does (live-action film such as *Tales from the Darkside*). Interlacing shows
-up as combing with one field order, so progressive video with fine detail that fools `idet` is not taken for
-interlaced, and video wrongly flagged progressive is still caught. The result shows in the queue and in the player
-(with what to do about it); the log gives the details.
+Detection looks at the frames, not at the file's flags. At 29.97 fps it checks 240 frames at twelve points of the file,
+otherwise 400 at five (the whole file when it is short), and keeps the result.
+
+- FFmpeg's `idet` filter finds combing, and which field comes first.
+- Telecined film repeats one field of each kind in every 5 frames. Each field is compared with the one before of its
+  kind, averaged over 8 of those cycles, so film grain cancels out. The score is the change on the quietest beat over
+  the change on the others. Sections of *Tales from the Darkside*, *Dungeons & Dragons* and *The Twilight Zone* (1985)
+  mostly score 0.1-0.85 and *WKRP in Cincinnati*, shot on tape, 0.92-1.0; the limits are 0.86 and 0.91, and sections between them count for
+  neither.
+- Progressive video at 29.97 fps, or 47 and more, is checked for whole repeated frames. At least 70-80% of the moving
+  parts have to show the same pattern, so cartoons that hold their drawings (*Aqua Teen Hunger Force*) are left alone.
+- The frame rate in the file is compared with the frames it really holds; a warning shows when they disagree.
+
+It cannot tell film from a digital camera running at 24 fps: they move alike, and are handled the same way. The result
+shows in the queue and in the player (with what to do about it); the log gives the details.
 
 The modes, also available instead of Auto:
 
@@ -341,7 +351,9 @@ The modes, also available instead of Auto:
 - **Deinterlace (double rate)**: `bwdif`, one frame per field. Motion stays as smooth as the source, the way QTGMC
   (whose default is double rate) does it, but there are twice as many frames to upscale.
 - **Inverse telecine (to 23.976)**: `fieldmatch` + `decimate`, FFmpeg's ports of VapourSynth's VFM / VDecimate (the
-  same method as TIVTC). Only for 29.97 / 30 fps video.
+  same method as TIVTC). Only for 29.97 / 30 fps video. DVDs that switch between real and flagged pulldown are brought to
+  a steady 29.97 first, so the video keeps the length of the audio.
+- **Remove repeated frames**: drops whole repeats. Film at 59.94 fps is woven back into fields and inverse telecined.
 - **Off**: frames are upscaled as decoded.
 
 QTGMC itself is an AviSynth / VapourSynth script and is not available; `bwdif` is FFmpeg's best built-in
@@ -430,12 +442,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.16.3 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.17.0 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.3 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.3 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.0 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.17.0 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the
