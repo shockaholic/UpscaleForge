@@ -39,6 +39,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     public string HardwareSummary => SystemHardware.Summary;
+    public static string WindowTitle => "UpscaleForge " + AppVersion.Short;
+    public static string VersionText => "UpscaleForge " + AppVersion.Full;
 
     public MainViewModel()
     {

@@ -5,7 +5,7 @@
         xmlns:p="using:UpscaleForge.Core.Pipeline"
         x:Class="UpscaleForge.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
-        Title="UpscaleForge"
+        Title="{x:Static vm:MainViewModel.WindowTitle}"
         Icon="avares://UpscaleForge/Assets/icon.png"
         Width="1440" Height="940" MinWidth="1080" MinHeight="680"
         WindowStartupLocation="CenterScreen"
@@ -574,7 +574,8 @@
           <Border DockPanel.Dock="Top" Classes="card">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Spacing="2">
-                <TextBlock Text="{Binding HardwareSummary}" FontWeight="SemiBold" />
+                <TextBlock Text="{x:Static vm:MainViewModel.VersionText}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding HardwareSummary}" />
                 <TextBlock Text="{Binding BuildChoice}" Classes="dim" />
                 <TextBlock Text="{Binding Summary}" Classes="dim" />
               </StackPanel>
@@ -626,7 +627,10 @@
           <StackPanel MaxWidth="900" HorizontalAlignment="Left" Margin="0,0,10,0">
             <Border Classes="card">
               <StackPanel Spacing="8">
-                <TextBlock Text="GENERAL" Classes="h" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="GENERAL" Classes="h" />
+                  <SelectableTextBlock Grid.Column="1" Text="{x:Static vm:MainViewModel.VersionText}" Classes="dim" />
+                </Grid>
                 <Grid ColumnDefinitions="200,*,Auto">
                   <TextBlock Text="Temp folder" Classes="label" />
                   <TextBox Grid.Column="1" Text="{Binding TempDirectory}" Watermark="{Binding TempWatermark}" />

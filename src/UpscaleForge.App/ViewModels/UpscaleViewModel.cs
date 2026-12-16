@@ -39,6 +39,7 @@ public partial class UpscaleViewModel : ObservableObject
         _output = main.Settings.Output;
         EngineCatalog.Normalize(_engine);
         _logFile = Path.Combine(AppPaths.Logs, $"session-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        try { File.AppendAllText(_logFile, MainViewModel.VersionText + Environment.NewLine); } catch { }
 
         _selectedEngine = EngineCatalog.Get(_engine.Engine);
         _tileSize = _engine.TileSize;

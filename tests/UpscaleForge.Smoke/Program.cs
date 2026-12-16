@@ -266,6 +266,18 @@ static int SelfTest()
         PythonInstaller.PickCudaWheel(armIndex, armTorch, 135) == ("2.15.0", 135)
         && PythonInstaller.PickCudaWheel(armIndex, armTorch, 134) == ("2.15.0", 134)
         && PythonInstaller.PickCudaWheel(armIndex, armTorch, 126) is null);
+    // 2026-12-16: torch 2.16.0 was on the index before its release, and cu135 had no torchvision but the one from 2017.
+    const string x64Torch = @"torch-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>\d+)-cp313-cp313-win_amd64\.whl";
+    const string x64Index = "torch-2.15.0%2Bcu132-cp313-cp313-win_amd64.whl torch-2.15.0%2Bcu134-cp313-cp313-win_amd64.whl "
+        + "torch-2.16.0%2Bcu134-cp313-cp313-win_amd64.whl torch-2.16.0%2Bcu135-cp313-cp313-win_amd64.whl";
+    var visionTags = PythonInstaller.CudaTags("torchvision-0.2.0-py2.py3-none-any.whl torchvision-0.29.1%2Bcu132-cp313-cp313-win_amd64.whl "
+        + "torchvision-0.29.2%2Bcu134-py3-none-win_amd64.whl", "win_amd64");
+    Check("torch: no CUDA version without a torchvision, nothing newer than the release",
+        visionTags.SetEquals([132, 134])
+        && PythonInstaller.PickCudaWheel(x64Index, x64Torch, 135, visionTags, new Version(2, 15, 0)) == ("2.15.0", 134)
+        && PythonInstaller.PickCudaWheel(x64Index, x64Torch, 135, visionTags, new Version(2, 16, 0)) == ("2.16.0", 134));
+    Check("version: build number from the Git commit, nothing without one",
+        AppVersion.Build("0.17.2+309c58dc26ca947a2e9e2c3780f5809d10e02166") == " (build 309c58d)" && AppVersion.Build("0.17.2") == "" && AppVersion.Build(null) == "");
     // DRCT-L on an RTX 5090: 720p -> 4K peaks at 29 GB whole-frame, 19 GB with 768 px tiles; presets use 512 px below 48 GB.
     Check("presets: DRCT-L on NVIDIA from 24 GB VRAM", Presets.BuiltIn(34, 24).Any(p => p.Name.Contains("DRCT"))
                                                      && !Presets.BuiltIn(23, 16).Any(p => p.Name.Contains("DRCT")));

@@ -117,12 +117,18 @@ public static class PythonInstaller
         if (DriverCudaVersion() is not { } driver) return null;
         var index = WinArm ? NvidiaArmIndex : TorchIndex;
         string platform = WinArm ? "win_arm64" : OperatingSystem.IsWindows() ? "win_amd64" : "manylinux_2_28_x86_64";
+        // New torch builds appear here days before their release, and before torchvision has a build for the same CUDA
+        // version. pip then takes torchvision 0.2.0 from 2017, the only one without a CUDA tag, and nothing loads. So:
+        // only CUDA versions that have a torchvision, and nothing newer than the release on PyPI.
+        var visionPage = await GitHubClient.Http.GetStringAsync($"{index}/torchvision/", ct);
+        var tags = CudaTags(visionPage, platform);
+        var released = WinArm ? null : Version.TryParse(await PyPiVersionAsync("torch", ct), out var rv) ? rv : null;
         var torch = PickCudaWheel(await GitHubClient.Http.GetStringAsync($"{index}/torch/", ct),
-            $@"torch-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>\d+)-cp3{PythonMinor}-cp3{PythonMinor}-{platform}\.whl", driver);
+            $@"torch-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>\d+)-cp3{PythonMinor}-cp3{PythonMinor}-{platform}\.whl", driver, tags, released);
         if (torch is null) return null;
         if (!WinArm) return new CudaTorch(torch.Value.Version, "cu" + torch.Value.Cu, null, $"{TorchIndex}/cu{torch.Value.Cu}");
         // NVIDIA's index is an extra index next to PyPI (which has CPU-only ARM64 builds), so both are pinned to +cuNNN.
-        var vision = PickCudaWheel(await GitHubClient.Http.GetStringAsync($"{index}/torchvision/", ct),
+        var vision = PickCudaWheel(visionPage,
             $@"torchvision-(?<v>\d+\.\d+\.\d+)(\+|%2B)cu(?<cu>{torch.Value.Cu})-py3-none-{platform}\.whl", driver);
         return vision is null ? null : new CudaTorch(torch.Value.Version, "cu" + torch.Value.Cu, vision.Value.Version, index + "/");
     }
@@ -130,12 +136,22 @@ public static class PythonInstaller
     /// <summary>A CUDA torch build: version, "cu134", the pinned torchvision (ARM64) and the index it comes from.</summary>
     public sealed record CudaTorch(string Version, string Tag, string? VisionVersion, string Index);
 
-    /// <summary>Newest version, then newest CUDA tag, among the wheel links in a simple-index page.</summary>
-    public static (string Version, int Cu)? PickCudaWheel(string html, string pattern, int driverCuda)
+    /// <summary>The CUDA versions (134, 135 ...) that a torchvision page has a build for on this Python and platform.</summary>
+    public static HashSet<int> CudaTags(string visionHtml, string platform) =>
+        [.. Regex.Matches(visionHtml, $@"torchvision-\d+\.\d+\.\d+(\+|%2B)cu(?<cu>\d+)-(cp3{PythonMinor}-cp3{PythonMinor}|py3-none)-{platform}\.whl")
+            .Select(m => int.Parse(m.Groups["cu"].Value))];
+
+    /// <summary>
+    /// Newest version, then newest CUDA tag, among the wheel links in a simple-index page; only CUDA versions in
+    /// <paramref name="tags"/> and versions up to <paramref name="newest"/> when those are given.
+    /// </summary>
+    public static (string Version, int Cu)? PickCudaWheel(string html, string pattern, int driverCuda,
+        IReadOnlySet<int>? tags = null, Version? newest = null)
     {
         var best = new Regex(pattern).Matches(html)
             .Select(m => (Version: m.Groups["v"].Value, Cu: int.Parse(m.Groups["cu"].Value)))
-            .Where(x => x.Cu <= driverCuda && x.Cu >= 128)
+            .Where(x => x.Cu <= driverCuda && x.Cu >= 128 && (tags is null || tags.Contains(x.Cu))
+                        && (newest is null || Version.Parse(x.Version) <= newest))
             .Distinct()
             .OrderByDescending(x => Version.Parse(x.Version)).ThenByDescending(x => x.Cu)
             .FirstOrDefault();
@@ -175,7 +191,7 @@ public static class PythonInstaller
             else if (cuda is not null)
             {
                 // torch and torchvision from the CUDA index (it also mirrors their dependencies), the rest from PyPI.
-                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}", "torchvision", "--index-url", cuda.Index],
+                await PipAsync(python, ["install", "--upgrade", $"torch=={cuda.Version}", "torchvision>=0.20", "--index-url", cuda.Index],
                     $"Installing PyTorch {cuda.Version} for CUDA ({cuda.Tag})", Report, ct);
                 await PipAsync(python, ["install", "--upgrade", "spandrel"], "Installing spandrel", Report, ct);
             }
