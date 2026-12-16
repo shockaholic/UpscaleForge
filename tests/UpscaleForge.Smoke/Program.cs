@@ -446,6 +446,11 @@ static int SelfTest()
         wkrp.FrameRate == "30000/1001" && wkrp.FrameCountEstimate == 44846 && wkrp.RateFromTags && !ScanAnalysis.IsSoftTelecine(wkrp)
         && FieldProcessing.MultiplyRate(wkrp.FrameRate, 2, 1) is "60000/1001" && real60.FrameRate == "60000/1001");
 
+    Check("resume: segments an older version made at another frame rate are not reused",
+        !VideoUpscaler.SameRate(2 * 19001 / 317.0, 60000 / 1001.0) && !VideoUpscaler.SameRate(60000 / 1001.0, 30000 / 1001.0)
+        && !VideoUpscaler.SameRate(30000 / 1001.0, 24000 / 1001.0) && !VideoUpscaler.SameRate(0, 25) && !VideoUpscaler.SameRate(25, 24)
+        && VideoUpscaler.SameRate(60000 / 1001.0, 60000 / 1001.0) && VideoUpscaler.SameRate(19001 / 317.0, 60000 / 1001.0));
+
     Check("rainbows: only where 4 fields are a known number of frames",
         RainbowFilter.StepFor(pal, palDbl) == 4 && RainbowFilter.StepFor(pal, FieldProcessing.Plan(FieldMode.Deinterlace, pal, null)) == 2
         && RainbowFilter.StepFor(pal, FieldPlan.None) == 0 && RainbowFilter.StepFor(ntsc, dbl) == 0 && RainbowFilter.StepFor(ntsc, ivtc) == 0

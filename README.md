@@ -282,7 +282,8 @@ FFmpeg decode ──raw RGB in memory──▶ uncompressed PNG frames (chunk N+
   The app has them write their PNGs on half the CPU threads (2 to 12). Their own default of 2 leaves a fast GPU waiting:
   a 480p episode (34006 frames) through animevideov3 x2 takes 8.7 instead of 23.2 minutes on an RTX 5090 + Ryzen 9 9950X.
 - Each finished segment is recorded in `state.json` in the work folder, so a stopped, crashed or failed job
-  resumes at the next chunk. The work folder is deleted after a successful mux.
+  resumes at the next chunk. The work folder is deleted after a successful mux. Segments whose frame rate is not the
+  job's (made by an older version that read the source differently) are not reused: the job starts over, and the log says so.
 - Frame-exact: constant frame rate output at the source's rate (after deinterlacing / inverse telecine, see
   below); colour matrix taken from the source
   (untagged SD = BT.601), output tagged BT.709 (BT.2020 sources stay BT.2020).
@@ -429,12 +430,12 @@ models, for one). A 22-minute DVD episode takes a couple of minutes.
 
 ```bash
 dotnet build UpscaleForge.sln
-sh build/macos/make-app.sh 0.16.2 out      # macOS: UpscaleForge.app + zip
+sh build/macos/make-app.sh 0.16.3 out      # macOS: UpscaleForge.app + zip
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.2 out   # Windows: portable folder + zip
-powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.2 out win-arm64   # Windows on Arm (also from an x64 PC)
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.3 out   # Windows: portable folder + zip
+powershell -ExecutionPolicy Bypass -File build\windows\make-zip.ps1 0.16.3 out win-arm64   # Windows on Arm (also from an x64 PC)
 ```
 
 On Windows the test commands below run the same way in Git Bash (`UpscaleForge.Smoke.exe`; the data folder of the

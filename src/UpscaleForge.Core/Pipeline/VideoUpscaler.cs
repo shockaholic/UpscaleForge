@@ -87,7 +87,7 @@ public static class VideoUpscaler
             src.FrameCountEstimate = picks.Length;
         }
         var statePath = Path.Combine(work, "state.json");
-        var state = Json.Load<VideoJobState>(statePath) ?? new VideoJobState
+        VideoJobState NewState() => new()
         {
             Source = input,
             ChunkFrames = ctx.Output.ChunkFrames > 0 ? ctx.Output.ChunkFrames
@@ -96,10 +96,27 @@ public static class VideoUpscaler
                     DiffusionCatalog.SeedVr2Batch(Hardware.SystemHardware.MemoryGB, ctx.Engine.Model, outW, outH))
                 : AutoChunkFrames(outW, outH),
         };
+        var state = Json.Load<VideoJobState>(statePath) ?? NewState();
         // Only whole, existing segments count; anything after the first gap is redone.
         int valid = 0;
         while (valid < state.Completed && File.Exists(SegmentPath(work, valid, ctx.Output))) valid++;
         if (valid != state.Completed) { state.Completed = valid; state.FramesDone = (long)valid * state.ChunkFrames; }
+        // An older version of the app may have read the source's frame rate differently. Its segments hold other moments of
+        // the video and cannot be joined with new ones: the picture would freeze and drift away from the audio.
+        double segmentFps = src.Fps * (interp?.Multiplier ?? 1);
+        if (valid > 0)
+        {
+            double had = 0;
+            try { had = (await MediaProbe.ProbeAsync(SegmentPath(work, 0, ctx.Output), ct)).Fps; }
+            catch (Exception e) when (e is not OperationCanceledException) { }     // unreadable: cannot be joined either
+            if (!SameRate(had, segmentFps))
+            {
+                ctx.Log($"Not resuming: the {valid} finished segment(s) kept from an earlier run are {had:0.###} fps and this job makes " +
+                        $"{segmentFps:0.###} fps. Starting from the beginning.");
+                foreach (var old in Directory.GetFiles(work, "seg-*")) File.Delete(old);
+                state = NewState();
+            }
+        }
         foreach (var d in Directory.GetDirectories(work, "chunk-*")) Directory.Delete(d, true);
         Json.Save(statePath, state);
 
@@ -238,6 +255,9 @@ public static class VideoUpscaler
         var stem = new string(Path.GetFileNameWithoutExtension(input).Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').Take(40).ToArray());
         return $"{stem}-{hash}";
     }
+
+    /// <summary>Whether a kept segment has the job's frame rate. Loose, because MKV segments only have millisecond timestamps.</summary>
+    public static bool SameRate(double segment, double job) => job > 0 && Math.Abs(segment / job - 1) < 0.01;
 
     /// <summary>PyTorch streams frames in memory, so a segment only sets how much a resume redoes: about 10 seconds.</summary>
     public static int StreamChunkFrames(double fps) => (int)Math.Clamp(Math.Round(fps * 10), 24, 600);
